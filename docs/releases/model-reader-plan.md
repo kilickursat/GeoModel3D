@@ -2,7 +2,7 @@
 
 Every company and engineer writes logs in a layout and language of their own. Rules written for one layout at a time cannot keep up. The example log of the TMR manual showed that in 0.31.0: it gives its boundaries as reduced levels, which no rule had foreseen.
 
-This plan replaces that approach. The rules decide what each piece of a page means; instead, a model learns to read any log page and write it out in **our own format**. The app then checks every value against the page before anyone uses it. Everything runs on the device, as now. The fine-tuning runs on Modal.
+This plan replaces that approach. The rules decide what each piece of a page means; instead, a model learns to read any log page and write it out in **our own format**. The app then checks every value against the page before anyone uses it. Everything runs on the device, as now. The fine-tuning runs on Modal, and only on data that are publicly available and allowed to be used for training; without such data the base model is instructed, not fine-tuned.
 
 Nothing in the app changes until the gates below are passed.
 
@@ -26,7 +26,7 @@ PDF page ─► text lines with IDs and boxes ─► Qwen (fine-tuned) ─► ou
 |---|---|---|
 | Find the log pages | The app's page judging and `logEvidence` (as now) | The model reads log pages only, never a whole report |
 | Read the characters and their positions | The PDF's text layer, or **PP-OCRv6** for scans (`src/docread/`, as now) | Exact text with exact boxes; 60 MB |
-| Understand the page: which number is a boundary, a level or a test; which lines describe which layer; which column is SPT | **Qwen3.5 0.8B, fine-tuned** | What the per-format rules keep failing at |
+| Understand the page: which number is a boundary, a level or a test; which lines describe which layer; which column is SPT | **Qwen3.5 0.8B, fine-tuned** (or instructed, see The model) | What the per-format rules keep failing at |
 | Arithmetic and checks (depth = ground level − R.L., depths increase…) | The app's code | Exact, and every step can be traced |
 | Review | The existing review, each value beside its box on the page | Unchanged |
 
@@ -47,6 +47,8 @@ PP-OCRv6 stays: it and Qwen work together.
   - Merge, then convert to the same three ONNX files and quantization as the base.
   - Pin it and host it ourselves with a SHA-256 manifest, as the PP-OCRv6 files are.
   - Same size, about 1.0 GB. With the vision encoder frozen, its file may be shared with the core-photo copy (to check).
+- **Training data:** only data that are publicly available and whose licence allows their use for training. The invented logs of the repository's generator qualify: the generator and its output are this project's own, published under Apache-2.0. Real pairs qualify only where their source's licence allows training (see Data).
+- **No qualifying data, no fine-tuning:** where no such data cover what the model must learn, it is not fine-tuned for it. The base model is instructed instead: its prompt gives the task, our format, the page's lines and invented examples, and its answer must parse as our format. The same checks and gates apply to the instructed model.
 
 ## Our format: what the model writes
 
@@ -107,8 +109,8 @@ A value that fails is flagged or dropped, never used silently. The benchmark's *
 
 | Source | Role | Notes |
 |---|---|---|
-| **Synthetic logs** | Most of the training | Unlimited, free, no licence or privacy question |
-| **Real public pairs** (a PDF log and the same borehole's data in a file) | Close the gap between synthetic and real pages | Openly licensed public sources only, kept on Modal with each source's licence recorded (**a decision for the owner**) |
+| **Synthetic logs** | Most of the training | Invented by the repository's generator and published under Apache-2.0, so publicly available and allowed for training; no privacy question |
+| **Real public pairs** (a PDF log and the same borehole's data in a file) | Close the gap between synthetic and real pages | Only public sources whose licence allows their use for training, kept on Modal with each source's licence recorded |
 | Invented benchmark logs | **Measuring only, never training** | Made by the synthetic log generator in the repository and scored by `bench/`: gate G2 |
 | Public real reports | **Measuring only, optional**, outside the repository | Only reports whose licences allow it, fetched from the publisher at run time; nothing derived from them is committed |
 | Private reports | **Never uploaded to Modal or used in training** | Read only on this machine, after export, as a local check |
@@ -144,9 +146,9 @@ Sizes: 10,000 pages for the first run, then 50,000 or more.
 
 The generator's code is kept in the repository, so that the invented logs of G2 come from it too. Today the repository has only a writer of simple test PDFs (`tests/fixtures/synthetic-log-pdf.ts`).
 
-### Real pairs: openly licensed sources only
+### Real pairs: only sources whose licence allows training
 
-Only openly licensed public sources are used. Their data stay on Modal, with the licence of each source recorded beside it. The owner confirms this rule and the sources (see the decisions below). Candidates, each licence to check:
+Only public sources whose licence allows their use for training are used. Each licence is checked against that before any of the source's data are downloaded, and recorded beside the data on Modal. Without a qualifying source there are no real pairs: the model is trained on the invented logs alone, or instructed (see The model). Candidates, each licence to check:
 
 - **Japan:** KuniJiban (国土地盤情報) electronic deliveries, as JACIC borehole XML with the 柱状図 PDF. The app already reads that XML (`src/boringXml.ts`).
 - **Netherlands:** BRO geotechnical borehole descriptions (BHR-GT) and their rendered logs.
@@ -162,7 +164,7 @@ Each pair goes through the same steps:
 
 ## Fine-tuning on Modal
 
-Use the owner's Modal workspace `qwen35-9b`, environment `main`. Keep compute **and downloads** on Modal: the Qwen weights, any public reports used for measuring (fetched from their publishers), and the public pairs. Only openly licensed public data and synthetic data go there. Run at most 6 GPU containers at once (the workspace limit is 10), and one GPU plan at a time.
+Use the owner's Modal workspace `qwen35-9b`, environment `main`. Keep compute **and downloads** on Modal: the Qwen weights, any public reports used for measuring (fetched from their publishers), and the public pairs. Only invented data, and public data whose licences allow their use there, go to Modal. Run at most 6 GPU containers at once (the workspace limit is 10), and one GPU plan at a time.
 
 | Modal function | Machine | Does |
 |---|---|---|
@@ -185,7 +187,7 @@ Starting settings, to tune (they have not been measured):
 ## Into the app
 
 1. **Export check before any training.** Convert the **unchanged** base model with our own export pipeline and run it in transformers.js 4.3.2 in the app. Its answers must match the pinned `onnx-community` copy on a few pages. If this path fails, the plan changes, so it goes first.
-2. Run the fine-tuned model in a worker of its own, built like `src/coreBenchmark.worker.ts`:
+2. Run the fine-tuned (or instructed) model in a worker of its own, built like `src/coreBenchmark.worker.ts`:
    - an opt-in download, its size shown;
    - log pages only;
    - the answer's references resolved to values, then the checks above;
@@ -201,7 +203,7 @@ Starting settings, to tune (they have not been measured):
 | G1: synthetic | On held-out synthetic pages: valid JSON in at least 99 % of pages; boundaries, levels and tests almost all right |
 | G2: benchmark | On invented logs from the repository's synthetic generator, held out from training and scored by `bench/`: fewer corrections needed than the baseline; **0 unsafe builds and no wrong value passing the checks** |
 | G3: speed | Seconds per page on the owner's laptop GPU (Chrome, WebGPU) within a budget set beforehand |
-| G4: real pairs | Adding the openly licensed real pairs makes no field worse on the invented logs of G2 |
+| G4: real pairs | Adding the real pairs whose licences allow training makes no field worse on the invented logs of G2 |
 
 Any benchmark of real reports lives outside the repository. It uses only publicly available reports whose licences allow it, fetches them from the publisher at run time, and commits nothing derived from them. The example log of the TMR manual is a candidate, if its licence allows.
 
@@ -211,7 +213,7 @@ Any benchmark of real reports lives outside the repository. It uses only publicl
 |---|---|---|
 | 1. Export check (G0) | 1–2 days | Minutes |
 | 2. Generator, first version (10,000 pages, PDF and scan) | 3–5 days | Hours of CPU on Modal |
-| 3. First training run and evaluation (G1, G2) | 1–2 days | Hours on one GPU |
+| 3. First training run (or the instructed model) and evaluation (G1, G2) | 1–2 days | Hours on one GPU |
 | 4. Speed on the laptop (G3) | 1 day | Minutes |
 | 5. Real pairs (licences, matching) and a second run (G4) | 1–2 weeks | Hours |
 | 6. App integration, tests, changelog, guide | 3–5 days | Minutes |
@@ -227,5 +229,4 @@ Any benchmark of real reports lives outside the repository. It uses only publicl
 ## Decisions for the owner
 
 - The version this lands in.
-- **Training data:** only openly licensed public sources, kept on Modal with each source's licence recorded. Confirm this rule, and which sources to use once their licences are checked.
 - The speed budget for G3.
