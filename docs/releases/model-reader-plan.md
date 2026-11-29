@@ -6,6 +6,14 @@ This plan replaces that approach. The rules decide what each piece of a page mea
 
 Nothing in the app changes until the gates below are passed.
 
+## Baseline
+
+The model is measured against what the app reads today (0.32.0), and it must read the pages these miss:
+
+- **The rules reader**, including logs read by their layout: a ruler of whole metres with descriptions beside it, or a column of increasing decimal depths beside descriptions (`src/docread/reconstruct.ts`).
+- **Map columns** in the review: the reviewer taps a depth and a description, and the reader tries those two columns on the other selected pages where it missed a log.
+- **The local Qwen worker** (`src/docread/reportQwen.worker.ts`): the same pinned Qwen3.5 0.8B as below, run on text only and not fine-tuned. It suggests pages with measured layers or collar locations, and **Check columns with Qwen** proposes a page's depth and description columns, which the app checks against the page.
+
 ## Design
 
 ```
@@ -100,8 +108,9 @@ A value that fails is flagged or dropped, never used silently. The benchmark's *
 | Source | Role | Notes |
 |---|---|---|
 | **Synthetic logs** | Most of the training | Unlimited, free, no licence or privacy question |
-| **Real public pairs** (a PDF log and the same borehole's data in a file) | Close the gap between synthetic and real pages | **Check each licence first**, and drop any source with doubt |
-| Benchmark reports | **Measuring only, never training** | Dev to iterate, validation to choose, a new held-out test for the final number |
+| **Real public pairs** (a PDF log and the same borehole's data in a file) | Close the gap between synthetic and real pages | Openly licensed public sources only, kept on Modal with each source's licence recorded (**a decision for the owner**) |
+| Invented benchmark logs | **Measuring only, never training** | Made by the synthetic log generator in the repository and scored by `bench/`: gate G2 |
+| Public real reports | **Measuring only, optional**, outside the repository | Only reports whose licences allow it, fetched from the publisher at run time; nothing derived from them is committed |
 | Private reports | **Never uploaded to Modal or used in training** | Read only on this machine, after export, as a local check |
 
 ### Synthetic logs: the generator
@@ -133,11 +142,15 @@ Content should be realistic:
 
 Sizes: 10,000 pages for the first run, then 50,000 or more.
 
-### Real pairs: candidates, each licence to check
+The generator's code is kept in the repository, so that the invented logs of G2 come from it too. Today the repository has only a writer of simple test PDFs (`tests/fixtures/synthetic-log-pdf.ts`).
+
+### Real pairs: openly licensed sources only
+
+Only openly licensed public sources are used. Their data stay on Modal, with the licence of each source recorded beside it. The owner confirms this rule and the sources (see the decisions below). Candidates, each licence to check:
 
 - **Japan:** KuniJiban (国土地盤情報) electronic deliveries, as JACIC borehole XML with the 柱状図 PDF. The app already reads that XML (`src/boringXml.ts`).
 - **Netherlands:** BRO geotechnical borehole descriptions (BHR-GT) and their rendered logs.
-- **Flanders:** DOV borehole descriptions with their PDF logs. The benchmark already has one, `be-dov-1969-010172`.
+- **Flanders:** DOV borehole descriptions with their PDF logs.
 - **United Kingdom:** AGS4 data submitted with their reports. The app reads AGS4 (`src/io.ts`).
 
 Each pair goes through the same steps:
@@ -149,7 +162,7 @@ Each pair goes through the same steps:
 
 ## Fine-tuning on Modal
 
-Keep compute **and downloads** on Modal: the Qwen weights, the benchmark PDFs from their publishers, and the public pairs. Only public and synthetic data go there. Run at most 6 GPU containers at once (the workspace limit is 10), and one GPU plan at a time.
+Use the owner's Modal workspace `qwen35-9b`, environment `main`. Keep compute **and downloads** on Modal: the Qwen weights, any public reports used for measuring (fetched from their publishers), and the public pairs. Only openly licensed public data and synthetic data go there. Run at most 6 GPU containers at once (the workspace limit is 10), and one GPU plan at a time.
 
 | Modal function | Machine | Does |
 |---|---|---|
@@ -186,9 +199,11 @@ Starting settings, to tune (they have not been measured):
 |---|---|
 | G0: export path | The unchanged base model, exported by us, runs in the app and matches the pinned copy |
 | G1: synthetic | On held-out synthetic pages: valid JSON in at least 99 % of pages; boundaries, levels and tests almost all right |
-| G2: benchmark | On dev and validation: fewer corrections needed than the rules reader (364 of 1,512 values on dev and 107 of 414 on validation in 0.31.1); **0 unsafe builds and no wrong value passing the checks**; the TMR example log read right without being trained on |
+| G2: benchmark | On invented logs from the repository's synthetic generator, held out from training and scored by `bench/`: fewer corrections needed than the baseline; **0 unsafe builds and no wrong value passing the checks** |
 | G3: speed | Seconds per page on the owner's laptop GPU (Chrome, WebGPU) within a budget set beforehand |
-| G4: real pairs | Adding the licensed real pairs makes no field worse; then the new held-out test, once |
+| G4: real pairs | Adding the openly licensed real pairs makes no field worse on the invented logs of G2 |
+
+Any benchmark of real reports lives outside the repository. It uses only publicly available reports whose licences allow it, fetches them from the publisher at run time, and commits nothing derived from them. The example log of the TMR manual is a candidate, if its licence allows.
 
 ## Steps
 
@@ -206,11 +221,11 @@ Starting settings, to tune (they have not been measured):
 - Exporting a fine-tuned Qwen3.5 to the browser format may take work; step 1 finds out early.
 - Long line lists (a dense log page can have 400–600 lines) make long prompts. Browser speed and memory must be measured (G3). If they are too much, read the header and the log body as separate parts of the page.
 - Synthetic pages are cleaner than real ones; the real pairs and the scan degradation are meant to close that gap.
+- G2 on invented logs can overstate how well real logs are read; a benchmark of public reports outside the repository is the check.
 - A 1.0 GB optional download, plus GPU memory on the user's machine.
 
 ## Decisions for the owner
 
-- The version this lands in, and whether the rule fixes of #52 are still worth doing first. For pages the model reads they are superseded. The benchmark runner fixes in #52 apply either way.
-- Which real-pair sources to use, after their licences are checked.
+- The version this lands in.
+- **Training data:** only openly licensed public sources, kept on Modal with each source's licence recorded. Confirm this rule, and which sources to use once their licences are checked.
 - The speed budget for G3.
-- A new held-out test split for the benchmark: the four keyed test reports were inspected while making 0.31.0.
