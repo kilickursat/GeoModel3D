@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {indexReportPage,initialPageSelection,needsPageSelection,recordPageAssessment} from "../src/docread/pageSelectionIndex";
+import {indexReportPage,initialPageSelection,linkPageRuns,needsPageSelection,pageSelectionSummary,recordPageAssessment} from "../src/docread/pageSelectionIndex";
 import {reportPageExcerpts} from "../src/docread/reportQwen";
 
 describe("local report page index",()=>{
@@ -61,5 +61,56 @@ describe("local report page index",()=>{
     expect(text).toBe(p.lines.join("\n"));
     expect(text).toContain(location.join("\n"));
     expect(text.length).toBeLessThan(prose.join("\n").length);
+  });
+  it("reads sheets that repeat a log's printed headings as its continuation",()=>{
+    const form=["Project: invented test site","Client: example authority","Drilling method: rotary core","Logged by: A. Tester",
+      "Checked by: B. Tester","Core recovery","Sample type","Remarks"];
+    const rows=["Stiff brown sandy clay with occasional fine gravel and rootlets near the top",
+      "Medium dense grey fine to medium sand with thin silt partings throughout",
+      "Very stiff grey silty clay with shell fragments and occasional sand lenses",
+      "Dense grey gravelly sand with cobbles and some boulders recovered as broken core",
+      "Weathered grey mudstone recovered as stiff clay with relict rock structure"];
+    const first=indexReportPage(3,["BOREHOLE LOG BH-07",...form,"Depth (m)","Description of strata","0.0 2.0 4.0 7.0","Grey clay over sand"]);
+    const second=indexReportPage(4,[...form,"Sheet 2 of 3",...rows,"7.0 9.5 12.0 14.5"]);
+    const third=indexReportPage(5,[...form,"Sheet 3 of 3",...rows,"14.5 16.0 18.5 20.0"]);
+    expect([first.role,second.role,third.role]).toEqual(["log","report","report"]);
+    const pages=linkPageRuns([first,second,third]);
+    expect(pages.map(p=>p.role)).toEqual(["log","log","log"]);
+    expect(pages[1].excerpt).toMatch(/^Continues the log on page 3 · /);
+    expect(pages[2].excerpt).toMatch(/^Continues the log on page 4 · /);
+    expect(needsPageSelection(pages)).toBe(false);
+  });
+  it("finds a log title in capitals after a legend block but not a log named in running text",()=>{
+    const legend=["Key to symbols","Clay","Silt","Sand","Gravel","Peat","Made ground","Mudstone","Undisturbed sample","Disturbed sample","Core run"];
+    expect(indexReportPage(3,[...legend,"BOREHOLE LOG BH-12","Depth (m)","0.0 2.0 4.0 7.0","Grey clay over sand"]).role).toBe("log");
+    const prose=Array.from({length:11},(_,i)=>`Paragraph ${i+1} describes the drilling and the testing completed at the site.`);
+    expect(indexReportPage(4,[...prose,"The borehole log for BH-12 records the depth of each layer.","0.0 2.0 4.0 7.0"]).role).toBe("report");
+  });
+  it("keeps report text that shares only a page header with the log before it",()=>{
+    const header=["Invented Consultants","Ground investigation report","Invented test site","Draft for comment","Prepared for example authority"];
+    const prose=Array.from({length:5},(_,i)=>`Paragraph ${i+1} describes the access, the drilling and the testing completed at the site.`);
+    const pages=linkPageRuns([indexReportPage(3,[...header,"BOREHOLE LOG BH-07","Depth (m)","Description of strata","0.0 2.0 4.0 7.0","Grey clay over sand"]),
+      indexReportPage(4,[...header,...prose])]);
+    expect(pages.map(p=>p.role)).toEqual(["log","report"]);
+    expect([...initialPageSelection(pages)]).toEqual([3]);
+  });
+  it("leaves scans after a photograph heading unselected up to the next page with text, and counts them apart",()=>{
+    const heading=indexReportPage(5,["Appendix D","Site visit and core box photographs"]);
+    const pages=linkPageRuns([log(4),heading,indexReportPage(6,[]),indexReportPage(7,[]),log(8),indexReportPage(9,[])]);
+    expect(pages.map(p=>p.role)).toEqual(["log","unknown","photos","photos","log","scan"]);
+    expect(pages[2].excerpt).toBe("Image-only page in the photograph section from page 5. Preview to check.");
+    const chosen=initialPageSelection(pages);
+    expect([...chosen]).toEqual([4,5,8,9]);
+    expect(pageSelectionSummary(pages,chosen)).toBe("4 of 6 pages selected · 2 excluded scans are in a photograph section");
+    chosen.delete(9);
+    expect(pageSelectionSummary(pages,chosen))
+      .toBe("3 of 6 pages selected · 2 excluded scans are in a photograph section · 1 excluded page has no usable indexed text");
+  });
+  it("starts a photograph section at a captioned scan but not at a long page that mentions photographs",()=>{
+    const caption=indexReportPage(2,["Photo 3"]);
+    expect(caption.role).toBe("scan");
+    expect(linkPageRuns([log(1),caption,indexReportPage(3,[])]).map(p=>p.role)).toEqual(["log","photos","photos"]);
+    const notes=indexReportPage(2,Array.from({length:7},(_,i)=>`Note ${i+1}: photographs of each core box were taken before sampling.`));
+    expect(linkPageRuns([log(1),notes,indexReportPage(3,[])]).map(p=>p.role)).toEqual(["log","report","scan"]);
   });
 });

@@ -15,21 +15,33 @@ const DATUM=/\b(?:vertical datum|survey datum|coordinate (?:reference )?system|h
 const REPORT_HEADING=/^(?:(?:chapter\s+)?\d+(?:\.\d+)*\.?\s+)?(?:table of contents|contents|list of (?:figures|tables)|scope of (?:work|services)|executive summary|acknowledg(?:e)?ments|references(?: cited)?)\b/i;
 const INDEX_HEADING=/^(?:table of contents|contents|list of (?:figures|tables))\s*$/i;
 const NUMBER=/[-+]?\d+(?:[.,]\d+)?/g;
+const PHOTO=/\b(?:photo(?:s|graph(?:s|ic|ies)?)?|foto(?:'s|s|grafie)?)\b|写真/i;
 const labels={log:"Borehole log",schedule:"Location schedule",planned:"Includes planned locations",datum:"Coordinate or datum reference",water:"Groundwater information",
-  interpreted:"Interpreted stratigraphy",report:"Report text",unknown:"Check page",scan:"Check scan"} as const;
+  interpreted:"Interpreted stratigraphy",report:"Report text",unknown:"Check page",scan:"Check scan",photos:"Photograph section"} as const;
 export type PageRole=keyof typeof labels;
-export interface IndexedReportPage {page:number;role:PageRole;lines:string[];excerpt:string}
+// heads and photoHeading let linkPageRuns read a page beside the page before it.
+export interface IndexedReportPage {page:number;role:PageRole;lines:string[];excerpt:string;heads?:string[];photoHeading?:boolean}
 export const pageRoleLabel=(role:PageRole)=>labels[role];
+
+// Short lines without a two-digit number: the printed headings of a log form, which repeat on each of its sheets.
+// Depths, values and hole numbers change from sheet to sheet.
+function headingLines(lines:readonly string[]){
+  return [...new Set(lines.map(l=>l.normalize("NFKC").toLowerCase()).filter(l=>l.length<=60&&(l.match(/\p{L}/gu)?.length??0)>=3&&!/\d{2}/.test(l)))];
+}
 
 export function indexReportPage(page:number,sourceLines:readonly string[]):IndexedReportPage{
   const lines=sourceLines.map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean);
   const raw=lines.join(" ");
+  // A few short lines that name photographs head a photograph section or caption a photograph, even where they are
+  // too little text to read the page by.
+  const photoHeading=lines.length<=6&&lines.some(l=>PHOTO.test(l));
   const layer=judgeText(lines,raw.replace(/\s/g,"").length,30).layer;
-  if(layer==="none"||layer==="garbled")return {page,role:"scan",lines:[],excerpt:"Preview to identify this page."};
+  if(layer==="none"||layer==="garbled")return {page,role:"scan",lines:[],excerpt:"Preview to identify this page.",photoHeading};
   const top=lines.slice(0,10);
   const tableData=(raw.match(NUMBER)?.length??0)>=4;
   const strata=lines.find(l=>STRATA_HEADING.test(l)&&l.length<=115);
-  const logTitle=top.find(l=>LOG_TITLE.test(l)&&l.length<=95);
+  // A printed title in capitals can follow a legend block in the text order. Running text that names a log is not in capitals.
+  const logTitle=top.find(l=>LOG_TITLE.test(l)&&l.length<=95)??lines.find(l=>LOG_TITLE.test(l)&&l.length<=60&&l===l.toUpperCase());
   const hasDepth=/\bdepth\b|\bfrom\b|\bvan\b|diepte|深度/i.test(raw);
   const schedule=lines.find(l=>SCHEDULE.test(l)&&l.length<=160);
   let role:PageRole="unknown",heading:string|undefined;
@@ -52,15 +64,56 @@ export function indexReportPage(page:number,sourceLines:readonly string[]):Index
   if(layer==="doubtful")role="unknown";
   // Budget model input once, from the native lines in source order. Labels, units and nearby values
   // belong in the same window; sampling isolated lines can turn a coordinate pair into a single number.
-  return {page,role,lines:makeReportPageExcerpt(lines).split("\n").filter(Boolean),excerpt:(heading??lines.slice(0,4).join(" ")).slice(0,170)};
+  return {page,role,lines:makeReportPageExcerpt(lines).split("\n").filter(Boolean),excerpt:(heading??lines.slice(0,4).join(" ")).slice(0,170),
+    heads:headingLines(lines),photoHeading};
 }
 
 export function needsPageSelection(pages:readonly IndexedReportPage[]){
   return pages.length>1&&!pages.every(p=>p.role==="log");
 }
 export function initialPageSelection(pages:readonly IndexedReportPage[]):Set<number>{
-  // Ambiguous pages and unreadable scans can be continuations. Keep them in the initial selection.
-  return new Set(pages.filter(p=>p.role!=="report"&&p.role!=="interpreted").map(p=>p.page));
+  // Ambiguous pages and unreadable scans can be continuations. Keep them in the initial selection. Scans in a
+  // photograph section start unselected: OCR of a long run of photographs takes time and finds no log.
+  return new Set(pages.filter(p=>p.role!=="report"&&p.role!=="interpreted"&&p.role!=="photos").map(p=>p.page));
+}
+
+// The roles a log's continuation sheet can get on its own. The title is on the first sheet, and a sheet of long
+// descriptions reads as report text, or as a datum or water note where a row mentions one.
+const CONTINUES=new Set<PageRole>(["unknown","report","datum","water"]);
+
+// Reads each page beside the page before it. A sheet that repeats a log's printed headings (at least six, and at least
+// 40 % of its own) continues that log. Scans that follow a short photograph heading or caption, up to the next page
+// with other text, form a photograph section.
+export function linkPageRuns(pages:readonly IndexedReportPage[]):IndexedReportPage[]{
+  const linked:IndexedReportPage[]=[];
+  let section:number|undefined;
+  for(const page of pages){
+    const previous=linked.at(-1);
+    if(page.role==="scan"){
+      section??=page.photoHeading?page.page:undefined;
+      linked.push(section===undefined?page:{...page,role:"photos",excerpt:`Image-only page in the photograph section from page ${section}. Preview to check.`});
+      continue;
+    }
+    section=page.photoHeading?(section??page.page):undefined;
+    if(previous?.role==="log"&&CONTINUES.has(page.role)&&previous.heads&&page.heads){
+      const printed=new Set(previous.heads),shared=page.heads.filter(h=>printed.has(h)).length;
+      if(shared>=Math.max(6,0.4*page.heads.length)){
+        linked.push({...page,role:"log",excerpt:`Continues the log on page ${previous.page} · ${page.excerpt}`.slice(0,170)});
+        continue;
+      }
+    }
+    linked.push(page);
+  }
+  return linked;
+}
+
+// The picker's count. Excluded scans are counted because a scanned appendix can hold the only copy of a log.
+export function pageSelectionSummary(pages:readonly IndexedReportPage[],chosen:ReadonlySet<number>){
+  const excluded=pages.filter(p=>!chosen.has(p.page));
+  const photos=excluded.filter(p=>p.role==="photos").length,scans=excluded.filter(p=>p.role!=="photos"&&!p.lines.length).length;
+  return `${chosen.size} of ${pages.length} pages selected`+
+    (photos?` · ${photos} excluded ${photos===1?"scan is":"scans are"} in a photograph section`:"")+
+    (scans?` · ${scans} excluded ${scans===1?"page has":"pages have"} no usable indexed text`:"");
 }
 
 // An unanswered question stays undefined. A scoped rerun replaces only the answer it revisited.

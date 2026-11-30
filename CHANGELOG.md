@@ -4,6 +4,7 @@
 
 - The coordinate systems include the Sri Lanka grids: SLD99 / Sri Lanka Grid 1999 and Kandawala / Sri Lanka Grid, with their datum shifts to WGS 84, which EPSG gives as accurate to 14 m and 35 m. The SLD99 rotations are converted to the sign convention PROJ uses; as given by epsg.io, they placed the grids' common origin 200 m apart.
 - Choosing a coordinate system in **Coordinates** checks the boreholes against its area of use and lists those outside it, which a map would show elsewhere. Where all lie inside, the app asks whether to show your own data on the map, as the map provider then receives tile requests for the site's area.
+- Page selection for mixed reports counts a sheet that repeats the printed headings of the log before it as that log's continuation, and finds a log title printed in capitals below a legend block. Such sheets were labelled as report text or location schedules, and report text starts unselected. Scans that follow a photograph heading start unselected and are counted apart from other excluded scans, so a run of photographs is not sent to OCR unless chosen.
 
 ## 0.32.0 — 2026-11-29
 

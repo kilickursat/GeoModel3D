@@ -309,16 +309,17 @@ test("a page read from its own text can be read again by OCR, which says so on t
   await expect(review.locator(".dr-say")).toContainText(/Page 1 read by OCR/);
 });
 
-async function openMixedReportPicker(page:Page){
-  // Generate a self-contained original report: two text pages and an image-only page.
+const imageOnlyPage=`<article><canvas width="500" height="500"></canvas></article>`;
+async function openMixedReportPicker(page:Page,laterPages=""){
+  // Generate a self-contained original report: two text pages and an image-only page, then any later pages.
   const sheet=await page.context().newPage();
   await sheet.setContent(`<style>@page{size:A4}article{break-after:page}article:last-child{break-after:auto}</style>
     <article><h1>Executive summary</h1><p>The site investigation considered a proposed foundation in the north field.</p></article>
     <article><h1>Borehole locations</h1><table><tr><th>Borehole ID</th><th>Easting</th><th>Northing</th></tr>
     <tr><td>BH-01</td><td>530000</td><td>185000</td></tr><tr><td>BH-02</td><td>531000</td><td>186000</td></tr></table></article>
-    <article><canvas id="scan" width="500" height="500"></canvas></article>`);
-  await sheet.locator("canvas").evaluate((canvas:HTMLCanvasElement)=>{
-    const ctx=canvas.getContext("2d")!;ctx.fillStyle="black";ctx.fillRect(20,20,80,80);
+    ${imageOnlyPage}${laterPages}`);
+  await sheet.locator("canvas").evaluateAll((canvases:HTMLCanvasElement[])=>{
+    for(const canvas of canvases){const ctx=canvas.getContext("2d")!;ctx.fillStyle="black";ctx.fillRect(20,20,80,80)}
   });
   const pdf=await sheet.pdf({preferCSSPageSize:true,printBackground:true});
   await sheet.close();await prepare(page);await page.goto("/?backend=webgl#input");await openInput(page);
@@ -361,6 +362,14 @@ test("mixed report pages can be previewed and excluded before OCR and Qwen",asyn
     await expect(review.locator(".dr-checks")).toContainText("No borehole log was read");
     expect(expensive).toEqual([]);
   }finally{release()}
+});
+
+test("scans after a photograph heading start unselected and are counted apart",async({page})=>{
+  const {picker}=await openMixedReportPicker(page,`<article><h1>Core box photographs from the north field</h1></article>${imageOnlyPage}${imageOnlyPage}`);
+  for(const n of [2,3,4])await expect(picker.getByRole("checkbox",{name:`Read page ${n}`})).toBeChecked();
+  for(const n of [5,6])await expect(picker.getByRole("checkbox",{name:`Read page ${n}`})).not.toBeChecked();
+  await expect(picker).toContainText("Page 5 · Photograph section");
+  await expect(picker).toContainText("3 of 6 pages selected · 2 excluded scans are in a photograph section");
 });
 
 test("Qwen page proposals can be applied during a run and survive stopping and a scoped rerun",async({page})=>{

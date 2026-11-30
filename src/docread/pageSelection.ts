@@ -3,7 +3,8 @@ import type {createReview} from "./review";
 import type {ReportPageRole,ReportQwenGoal} from "./reportQwen";
 import {reportQuestionPassages} from "./reportQwenExcerpt";
 import {likelyEvidencePages} from "./reportEvidencePlan";
-import {indexReportPage,initialPageSelection,needsPageSelection,pageRoleLabel,recordPageAssessment,type IndexedReportPage,type PageAssessment} from "./pageSelectionIndex";
+import {indexReportPage,initialPageSelection,linkPageRuns,needsPageSelection,pageRoleLabel,pageSelectionSummary,recordPageAssessment,
+  type IndexedReportPage,type PageAssessment} from "./pageSelectionIndex";
 import "./pageSelection.css";
 
 type Pdf=Awaited<ReturnType<typeof openPdf>>;
@@ -37,8 +38,9 @@ export async function selectReportPages(pdf:Pdf,review:Host):Promise<Set<number>
     catch{pages.push({page:n,role:"unknown",lines:[],excerpt:"Text could not be indexed. Preview this page."})}
   }
   if(review.closed)return null;
-  if(!needsPageSelection(pages))return new Set(pages.map(p=>p.page));
-  return pickPages(pdf,pages,review);
+  const linked=linkPageRuns(pages);
+  if(!needsPageSelection(linked))return new Set(linked.map(p=>p.page));
+  return pickPages(pdf,linked,review);
 }
 
 function pickPages(pdf:Pdf,pages:IndexedReportPage[],review:Host):Promise<Set<number>|null>{
@@ -47,7 +49,7 @@ function pickPages(pdf:Pdf,pages:IndexedReportPage[],review:Host):Promise<Set<nu
     panel.className="dr-picker";
     panel.setAttribute("aria-label","Report page selection");
     panel.innerHTML=`<section class="dr-picker-list"><h2>Choose pages to read</h2>
-<p>Include the logs and any pages that identify borehole locations. Uncertain pages and scans start selected.</p>
+<p>Include the logs and any pages that identify borehole locations. Uncertain pages and scans start selected, except scans in a photograph section.</p>
 <div class="dr-picker-actions"><button type="button" class="dr-select-focused">Select log and location pages</button><button type="button" class="dr-select-all">Select all</button><button type="button" class="dr-clear-pages">Clear selection</button></div>
 <details class="dr-qwen"><summary>Local Qwen page suggestions</summary>
 <p>Qwen can suggest logs and location schedules from text excerpts. The first use downloads about 620 MiB of model weights from Hugging Face, plus the tokenizer and runtime. Report text stays in this browser.</p>
@@ -117,8 +119,7 @@ function pickPages(pdf:Pdf,pages:IndexedReportPage[],review:Host):Promise<Set<nu
       get(".dr-qwen-missing").textContent=attempted&&missing.length?`Qwen has yet to suggest a checked page for ${missing.join(" or ")}. Preview pages or widen the search.`:"";
     };
     const refresh=()=>{
-      const skippedScans=pages.filter(p=>!p.lines.length&&!chosen.has(p.page)).length;
-      count.textContent=`${chosen.size} of ${pages.length} pages selected${skippedScans?` · ${skippedScans} excluded ${skippedScans===1?"page has":"pages have"} no usable indexed text`:""}`;
+      count.textContent=pageSelectionSummary(pages,chosen);
       read.disabled=!chosen.size;
       const scope=pagesInScope(),readable=scope.filter(p=>p.lines.length).length;
       const candidates=`${readable} of ${pages.length} ${pages.length===1?"page":"pages"} will be searched.`;
