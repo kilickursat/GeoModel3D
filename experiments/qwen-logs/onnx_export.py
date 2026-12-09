@@ -10,7 +10,7 @@ runs wherever the app's model runs.
     stage quant     prove the 4-bit settings: quantising the base fp32 graphs must give onnx-community's q4 weights
     stage build     Kilic-Eye's weights through the same mapping and quantisation -> /vol/onnx/kilic-eye-v1/
     stage check     greedy decoding with ONNX Runtime (fp32 and q4) against PyTorch on synthetic logs
-    stage upload    the ONNX repo TUSTResearcher/Kilic-Eye-0.8B-ONNX (private)
+    stage upload    the ONNX repo TUSTResearcher/Kilic-Eye-0.8B-ONNX (public: the app downloads it in the browser)
 
     ~/.venvs/modal-cli/bin/modal run experiments/qwen-logs/onnx_export.py --stage map
 """
@@ -398,7 +398,7 @@ def ort_greedy(embed_path, dec_path, ids, n):
 
 
 @app.function(**BIG)
-def stage_check(n_tokens: int = 160) -> dict:
+def stage_check(n_tokens: int = 160, logs_only: bool = False) -> dict:
     """Greedy tokens of the ONNX graphs (fp32 and q4) against PyTorch on synthetic logs never used in training."""
     import torch
     from transformers import AutoModelForImageTextToText, AutoProcessor
@@ -407,6 +407,8 @@ def stage_check(n_tokens: int = 160) -> dict:
     model = AutoModelForImageTextToText.from_pretrained(f"/vol/runs/{RUN}/final", dtype=torch.float32).eval()
     rows = [json.loads(l) for l in sorted(pathlib.Path("/vol/train/v1").glob("*.jsonl"))[-1].read_text().splitlines() if l.strip()]
     rows = [r for r in rows if "error" not in r and len(r["input"]) < 3500][:2]
+    if logs_only:   # the held-out logs (long answers), without making the reference again
+        rows = extra_rows()
     system = (pathlib.Path(f"/vol/hf-publish/{RUN}/system_prompt.txt")).read_text()
     intro = "Document text (from the PDF's text or OCR; each line placed where it is on the page)"
     out = []
@@ -426,6 +428,8 @@ def stage_check(n_tokens: int = 160) -> dict:
                          "text_first_diff": proc.tokenizer.decode(ox[max(0, agree - 8):agree + 8]) if agree < len(pt) else ""}
         res["pytorch_text"] = proc.tokenizer.decode(pt[:60])
         out.append(res)
+    if logs_only:
+        return {"cases": out}
     # The reference for the JavaScript check: PyTorch's schema-constrained answer for each page, as the app will ask.
     import xgrammar as xgr
     from huggingface_hub import hf_hub_download
@@ -495,8 +499,8 @@ def stage_js() -> dict:
 
 
 @app.function(**BIG)
-def stage_upload(private: bool = True) -> dict:
-    """The ONNX folder (q4 graphs, configs, tokenizer, card) to a private Hugging Face repo."""
+def stage_upload(private: bool = False) -> dict:
+    """The ONNX folder (q4 graphs, configs, tokenizer, prompt, schema, card) to a public Hugging Face repo (owner 12-09)."""
     from huggingface_hub import HfApi
     api = HfApi()
     card = OUT / "README.md"
@@ -536,8 +540,15 @@ boreholes as JSON in the [schema](https://huggingface.co/TUSTResearcher/Kilic-Ey
   Text only: the vision encoder is not included.
 - **Use:** `Qwen3_5ForCausalLM.from_pretrained(repo, {dtype: {embed_tokens: "q4", decoder_model_merged: "q4"}, device: "webgpu"})`,
   greedy decoding, the system prompt of the main model, and a JSON-schema constraint on the logits.
-- **Checks:** the export was verified against the PyTorch model token by token (see the GeoModel3D repository,
-  `experiments/qwen-logs/onnx_export.py`).
+- **Checks** (GeoModel3D repository, `experiments/qwen-logs/onnx_export.py`):
+  - every weight of the graphs maps exactly to the PyTorch checkpoint; the fp32 export gives PyTorch's tokens exactly
+    (5 held-out synthetic logs, 400 tokens each);
+  - the 4-bit tensors are made as onnx-community makes theirs (the embedding and 186 of 187 decoder tensors of their
+    Qwen3.5-0.8B export reproduced bit for bit); the 4-bit model gives PyTorch's tokens for 400 tokens on 3 of the 5
+    logs, and on the other 2 departs inside a layer description (at tokens 268 and 238);
+  - with Transformers.js 4.3.2 and xgrammar's WebAssembly build (as in GeoModel3D), all 7 test pages (5 logs, 2 pages
+    that are not logs) give valid JSON in the schema, 5 of them identical to PyTorch's answer and the other 2 with the
+    same header fields and number of layers.
 
 Every value must be checked by a person; see the main model card for the benchmark and limitations.
 
@@ -555,6 +566,8 @@ Q4_VARIANT = {"zero_in_range": True, "half_up": False, "q_after_zp": True}
 
 @app.local_entrypoint()
 def main(stage: str = "map"):
+    if stage == "check-logs":
+        print(json.dumps(stage_check.remote(n_tokens=400, logs_only=True), indent=1, default=str, ensure_ascii=False)); return
     if stage == "build":
         print(json.dumps(stage_build.remote(variant=json.dumps(Q4_VARIANT)), indent=1, default=str)); return
     fn = {"map": stage_map, "quant": stage_quant, "build": stage_build, "check": stage_check, "js": stage_js, "upload": stage_upload, "quant-exact": stage_quant_exact, "quant-diff": stage_quant_diff}[stage]

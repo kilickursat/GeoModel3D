@@ -5,7 +5,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import {AutoTokenizer, Qwen3_5ForCausalLM, LogitsProcessor, LogitsProcessorList, env} from "@huggingface/transformers";
-import xgr from "@mlc-ai/web-xgrammar";
+import {createRequire} from "node:module";
+// web-xgrammar's file is a UMD bundle (CommonJS exports) in a package marked "type": "module": Node only loads it as
+// CommonJS, so a .cjs copy is required (a bundler such as Vite treats it as CommonJS by itself).
+const xgrFile = path.join(path.dirname(new URL(import.meta.url).pathname), "node_modules/@mlc-ai/web-xgrammar/lib/index.js");
+fs.copyFileSync(xgrFile, xgrFile.replace(/index\.js$/, "index.cjs"));
+const xgr = createRequire(import.meta.url)(xgrFile.replace(/index\.js$/, "index.cjs"));
 
 const [dir, schemaPath, systemPath, casesPath] = process.argv.slice(2);
 env.allowRemoteModels = false; env.allowLocalModels = true; env.localModelPath = path.dirname(dir) + "/";
