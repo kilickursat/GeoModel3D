@@ -549,7 +549,7 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
     holes=[...before,...drafts,...after];
     unread=unread.filter(u=>!(u.doc===doc&&u.page===page));
     captureDraftEvidence(drafts,sources,(d,p)=>sizes.get(key(d,p)));
-    renderAll();select(before.length);
+    renderAll();select(before.length);showPage();
     say(`Using Kilic-Eye's reading for page ${page}: ${plural(drafts.length,"borehole")}. Check every flagged value against the page.`);
   }
 
