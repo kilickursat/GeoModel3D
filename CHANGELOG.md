@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.0 — 2026-12-09
 
 - **Read this page with Kilic-Eye** in the document review reads the page shown with Kilic-Eye 0.8B, a small model fine-tuned from Qwen3.5-0.8B to read borehole logs into one fixed format: borehole ID, position and coordinate system as printed, ground level, final depth, water level, layers and SPT tests. It runs on your device (WebGPU, or the CPU where WebGPU is unavailable) from a pinned revision of [TUSTResearcher/Kilic-Eye-0.8B-ONNX](https://huggingface.co/TUSTResearcher/Kilic-Eye-0.8B-ONNX); the first use downloads about 636 MiB. Its decoding is constrained to the format, so every answer is complete. The review shows what it read, and **Use Kilic-Eye's reading for this page** replaces the boreholes read from the page. Every value is flagged for checking and linked to the page line that prints it; numbers not printed on the page are marked. Japanese plane rectangular grids print X as the northing; such positions are swapped and flagged. On 62 real public logs Kilic-Eye finds 54 % of layer boundaries and 58 % of SPT N values; [model card](https://huggingface.co/TUSTResearcher/Kilic-Eye-0.8B).
 - The coordinate systems include the Sri Lanka grids: SLD99 / Sri Lanka Grid 1999 and Kandawala / Sri Lanka Grid, with their datum shifts to WGS 84, which EPSG gives as accurate to 14 m and 35 m. The SLD99 rotations are converted to the sign convention PROJ uses; as given by epsg.io, they placed the grids' common origin 200 m apart.
