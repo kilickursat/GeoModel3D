@@ -4,6 +4,7 @@
 
 - **Realistic** in the **View** menu lights the model from a sky drawn in code, lets the sun cast shadows on the units, the terrain and the boreholes, darkens creases where surfaces meet (ambient occlusion), smooths edges over a few frames (temporal anti-aliasing), and draws each unit with a texture for the material its name says (sand, gravel, clay, rock, fill, peat) over its legend colour. Nothing is downloaded for it. The engineering view, with exact legend colours, stays the default.
 - The coordinate system a log prints, as Kilic-Eye reads it, is matched to the app's systems. A name that means one system (Lambert 72 or 2008, RD, the British National Grid, a TUREF TM zone, a UTM zone with its datum) is used for the model, as a collar schedule's is. A name that can mean several (an MGA zone on GDA2020 or GDA94; a Japanese plane rectangular zone on JGD2011, JGD2000 or Tokyo), or none in the list, is shown in the review, and you choose the system under **Coordinates**.
+- **Custom tiles…** in the map menu uses a tile source of your choosing, such as a map service's plan or tiles you host, with its attribution shown under the map. Only https addresses with `{z}`, `{x}` and `{y}` are accepted, and the source is kept in this browser.
 - three.js 0.187.
 
 ## 0.33.0 — 2026-12-09

@@ -23,7 +23,7 @@ import {XY} from "./tin";
 import {SectionField,sectionField,availableFields,columnAt,stressAt,unitWeights,UnitWeight,withTheme,scaleLabel,colourScale,ColourScale} from "./fields";
 import {formatValue,propertyDef} from "./properties";
 import {Crs,crsRegistry,projectCrs,findCrs,customCrs,searchCrs,suggestCrs,toProjected,toGeographic,outsideArea} from "./crs";
-import {fetchTerrain,elevationSources,mapSources,covers,tileUrl,parseGsiTile,decodeTerrarium,mapTiles,tileXY,ElevationSource,TileSource} from "./tiles";
+import {fetchTerrain,elevationSources,mapSources,covers,tileUrl,parseGsiTile,decodeTerrarium,mapTiles,tileXY,ElevationSource,TileSource,customTileSource,CUSTOM_TILES_KEY} from "./tiles";
 import {createRealistic,realisticMaterial,materialKind} from "./realistic";
 import {applyUnitRules} from "./rules";
 import {reportHtml,loggedIntervalsTable} from "./report";
@@ -431,12 +431,18 @@ async function fetchSiteTerrain(asked=false){
   }
 }
 
+// The user's own tile source (Custom tiles… in the map menu), kept in this browser.
+function customTiles():TileSource|undefined{
+  try{const saved=localStorage.getItem(CUSTOM_TILES_KEY);return saved?customTileSource(JSON.parse(saved)):undefined}catch{return undefined}
+}
+const allMapSources=()=>{const c=customTiles();return c?[...mapSources,c]:mapSources};
+
 // The basemap is drawn on the terrain around the model: tiles composed into one texture, and each terrain vertex
 // mapped to it through its geographic position.
 async function updateMap(){
   const crs=projectCrs(project),mesh=terrainMesh;
   if(!view.map||!crs||!mesh){applyMap(null);renderCredits();return}
-  const source=mapSources.find(s=>s.id===view.mapSource)??mapSources[0];
+  const source=allMapSources().find(s=>s.id===view.mapSource)??mapSources[0];
   const t=mapTiles(crs,siteBox(),source);
   const key=`${project.name}|${source.id}|${t.z}/${t.x0}/${t.y0}/${t.x1}/${t.y1}`;
   if(mapLayer?.key!==key){
@@ -502,7 +508,7 @@ function setProjectCrs(crs:Crs){
   loadProject(next,notes);
   // The map asks its provider for tiles of the site, so for the user's own data it is their choice (see loadProject).
   if(!outside&&!view.map&&!publicSites.has(project)&&projectCrs(project)){
-    const source=mapSources.find(m=>m.id===view.mapSource);
+    const source=allMapSources().find(m=>m.id===view.mapSource);
     if(confirm(`Show the site on the map? Its map tiles are requested from ${source?.name??"the map provider"}.`)){
       view.map=true;
       toolbar.querySelector<HTMLInputElement>('[data-view="map"]')!.checked=true;
@@ -1155,10 +1161,12 @@ function renderPanel(){
   const placed=project.boreholes.find(b=>b.lon!==undefined&&b.lat!==undefined);
   const first=placed?suggestCrs(placed.lon!,placed.lat!):crs?.code&&findCrs(crs.code)?[findCrs(crs.code)!]:[];
   ui.querySelector("#crs-options")!.innerHTML=[...first,...crsRegistry.filter(e=>!first.includes(e))].map(e=>`<option value="${esc(e.code+" · "+e.name)}">${esc(e.region)}</option>`).join("");
-  const sources=crs?mapSources.filter(m=>{const c=siteCentre(crs);return covers(m,c.lon,c.lat)}):mapSources.slice(0,1);
+  const custom=customTiles();
+  const sources=[...(crs?mapSources.filter(m=>{const c=siteCentre(crs);return covers(m,c.lon,c.lat)}):mapSources.slice(0,1)),...(custom?[custom]:[])];
   if(!sources.some(m=>m.id===view.mapSource))view.mapSource=sources[0].id;
   const mapSelect=toolbar.querySelector<HTMLSelectElement>(".map-source")!;
-  mapSelect.innerHTML=sources.map(m=>`<option value="${m.id}"${m.id===view.mapSource?" selected":""}>${esc(m.name)}</option>`).join("");
+  mapSelect.innerHTML=sources.map(m=>`<option value="${m.id}"${m.id===view.mapSource?" selected":""}>${esc(m.name)}</option>`).join("")+
+    `<option value="__custom">Custom tiles…</option>`;
   mapSelect.disabled=!crs;
   toolbar.querySelector<HTMLInputElement>('[data-view="map"]')!.disabled=!crs;
   toolbar.querySelector<HTMLInputElement>('[data-view="map"]')!.checked=view.map;
@@ -1843,7 +1851,45 @@ ui.querySelector(".legend")!.addEventListener("change",e=>{
   if(input.checked)view.hidden.delete(id);else view.hidden.add(id);
   updateSection();
 });
-toolbar.querySelector<HTMLSelectElement>(".map-source")!.onchange=e=>{view.mapSource=(e.target as HTMLSelectElement).value;void updateMap()};
+toolbar.querySelector<HTMLSelectElement>(".map-source")!.onchange=e=>{
+  const value=(e.target as HTMLSelectElement).value;
+  if(value==="__custom"){(e.target as HTMLSelectElement).value=view.mapSource;openCustomTiles();return}
+  view.mapSource=value;void updateMap();
+};
+// Custom tiles: a provider's plan or tiles hosted for the app, instead of the public OpenStreetMap servers (whose
+// policy allows no offline use or bulk download and may withdraw access from commercial services).
+function openCustomTiles(){
+  const saved=customTiles(),d=document.createElement("dialog");
+  d.className="agree custom-tiles";
+  d.innerHTML=`<form method="dialog"><h2>Custom tiles</h2>
+    <p>Map tiles from a provider you choose: a map service's plan, or tiles you host. The map asks that provider for the tiles of the site, so it learns where the site is.</p>
+    <label>Tile address<input name="url" required placeholder="https://tiles.example.com/{z}/{x}/{y}.png" value="${esc(saved?.url??"")}"></label>
+    <label>Attribution<input name="attribution" required placeholder="© OpenStreetMap contributors" value="${esc(saved?.attribution??"")}"></label>
+    <label>Attribution link <input name="link" placeholder="https://www.openstreetmap.org/copyright" value="${esc(saved?.link??"")}"></label>
+    <label>Maximum zoom <input name="zoom" type="number" min="1" max="22" value="${saved?.zoom??19}"></label>
+    <p class="custom-tiles-error" role="alert"></p>
+    <div class="agree-actions"><button value="save" class="primary">Use these tiles</button>${saved?'<button value="remove">Remove</button>':""}<button value="cancel">Cancel</button></div></form>`;
+  document.body.append(d);
+  const form=d.querySelector("form")!,error=d.querySelector<HTMLElement>(".custom-tiles-error")!;
+  form.addEventListener("submit",e=>{
+    const choice=(e.submitter as HTMLButtonElement|null)?.value??"cancel";
+    if(choice==="cancel")return;
+    if(choice==="remove"){
+      localStorage.removeItem(CUSTOM_TILES_KEY);
+      if(view.mapSource==="custom")view.mapSource=mapSources[0].id;
+    }else{
+      const f=new FormData(form);
+      try{
+        const source=customTileSource({url:String(f.get("url")),attribution:String(f.get("attribution")),link:String(f.get("link")??""),zoom:Number(f.get("zoom"))});
+        localStorage.setItem(CUSTOM_TILES_KEY,JSON.stringify({url:source.url,attribution:source.attribution,link:source.link,zoom:source.zoom}));
+        view.mapSource="custom";
+      }catch(err){e.preventDefault();error.textContent=(err as Error).message;return}
+    }
+    renderPanel();if(view.map)void updateMap();
+  });
+  d.addEventListener("close",()=>d.remove());
+  d.showModal();
+}
 toolbar.querySelector<HTMLButtonElement>(".fetch-terrain")!.onclick=()=>void fetchSiteTerrain(true);
 ui.querySelector<HTMLInputElement>(".crs-input")!.onchange=e=>{
   const value=(e.target as HTMLInputElement).value.trim();

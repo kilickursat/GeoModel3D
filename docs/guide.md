@@ -451,6 +451,12 @@ With its 5 m terrain grid, Sakae reaches 62.8 %, and the mean error of the groun
 
 The realistic view asks more of the graphics processor than the engineering view, which stays the default. Turn on **Flat colours** for colours exactly as in the legend, and turn Realistic off on slow devices.
 
+## Map tiles
+
+With a coordinate system set, **Map** in the **View** menu drapes a map over the terrain around the model: OpenStreetMap anywhere, and in Japan the GSI pale map and aerial photographs. The map's provider is asked for the tiles of the site, so it learns where the site is; for your own data the app asks before it shows the map. The credit for the map's data is shown under the model.
+
+**Custom tiles…** in the map menu uses a provider you choose instead: a map service's plan, or tiles you host, for example built from OpenStreetMap data. Give the tile address with `{z}`, `{x}` and `{y}` where the zoom and the tile's column and row go (https only), the attribution the data and the tiles require, and the maximum zoom. The source is kept in this browser; **Remove** in the same form deletes it. The public OpenStreetMap servers allow no offline use or bulk download, and may withdraw access from commercial services, so a product built on the app should use a provider or its own tiles.
+
 ## Models for augmented reality
 
 **Export → 3-D model for AR (USDZ)** turns the model, as the viewer shows it, into one about 30 cm across to set on a desk and walk around with a phone or tablet. It keeps the vertical exaggeration, leaves out the hidden units, and puts a pin at each borehole. On an iPhone or iPad it opens straight in AR Quick Look; elsewhere it downloads. **Export → 3-D model (GLB)** gives the same model as binary glTF 2.0, for Android, web viewers and 3-D software such as Blender.

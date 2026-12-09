@@ -60,7 +60,8 @@ export default defineConfig({
     {name:"core-benchmark-mobile",testMatch:/core-benchmark\.spec\.ts$/,grep:/mobile core benchmark/,use:{...devices["iPhone 17"],defaultBrowserType:"chromium"}},
     {name:"offline",testMatch:/offline\.spec\.ts$/,use:{...devices["Desktop Chrome"]}},
     {name:"kilic-eye",testMatch:/kilic-eye\.spec\.ts$/,use:{...devices["Desktop Chrome"],viewport:{width:1440,height:1000}}},
-    {name:"realistic",testMatch:/realistic\.spec\.ts$/,use:{...devices["Desktop Chrome"],viewport:{width:1440,height:1000}}}
+    {name:"realistic",testMatch:/realistic\.spec\.ts$/,use:{...devices["Desktop Chrome"],viewport:{width:1440,height:1000}}},
+    {name:"custom-tiles",testMatch:/custom-tiles\.spec\.ts$/,use:{...devices["Desktop Chrome"],viewport:{width:1440,height:1000}}}
   ],
   ...(route?{}:{webServer:{command:"node scripts/ui-test-server.mjs 4173",url:origin,reuseExistingServer:!process.env.CI,timeout:30_000}})
 });

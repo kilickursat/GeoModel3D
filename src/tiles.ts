@@ -102,3 +102,20 @@ export function mapTiles(crs:Crs,box:{minX:number;minY:number;maxX:number;maxY:n
   while(z>1&&((r.x1-r.x0+1)*256>pixels*1.5||(r.x1-r.x0+1)*(r.y1-r.y0+1)>maxTiles)){z--;r=range(z)}
   return {z,...r};
 }
+
+// A tile source of the user's own: a commercial provider's plan, or tiles hosted for the app (for example built from
+// OpenStreetMap data with Planetiler). Only https XYZ templates with {z}, {x} and {y} are accepted, and the attribution
+// is required: it is shown under the map like the built-in sources'.
+export const CUSTOM_TILES_KEY="geomodel3d-custom-tiles";
+export function customTileSource(input:{url:string;attribution:string;link?:string;zoom?:number}):TileSource{
+  const url=input.url.trim(),attribution=input.attribution.trim();
+  let host:string;
+  try{const u=new URL(url.replace(/\{[zxy]\}/g,"0"));if(u.protocol!=="https:")throw 0;host=u.hostname}
+  catch{throw new Error("Give an https address for the tiles, such as https://tiles.example.com/{z}/{x}/{y}.png.")}
+  if(!["{z}","{x}","{y}"].every(k=>url.includes(k)))throw new Error("The address needs {z}, {x} and {y} where the zoom and the tile's column and row go.");
+  if(!attribution)throw new Error("Give the attribution the map's data and tiles require, such as “© OpenStreetMap contributors”.");
+  const zoom=input.zoom===undefined?19:Math.round(input.zoom);
+  if(!(zoom>=1&&zoom<=22))throw new Error("The maximum zoom is between 1 and 22.");
+  const link=input.link?.trim()||`https://${host}/`;
+  return {id:"custom",name:`Custom tiles (${host})`,url,zoom,attribution,link};
+}
