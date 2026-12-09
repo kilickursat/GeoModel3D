@@ -75,6 +75,9 @@ test("Kilic-Eye reads a page with the real model",async({browser,page})=>{
   test.setTimeout(45*60_000);
   const pdf=await inventedLog(browser);
   await prepare(page);
+  // prepare() blocks every request but the app's own; this test needs the model's host and its file storage.
+  // (The route registered last is asked first.)
+  await page.route(/^https:\/\/([a-z0-9-]+\.)*(huggingface\.co|hf\.co)\//,route=>route.continue());
   const review=await openReview(page,pdf);
   await review.getByText("Read this page with Kilic-Eye",{exact:true}).click();
   await review.getByRole("button",{name:"Read this page",exact:true}).click();
