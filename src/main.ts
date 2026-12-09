@@ -1860,15 +1860,15 @@ toolbar.querySelector<HTMLSelectElement>(".map-source")!.onchange=e=>{
 // policy allows no offline use or bulk download and may withdraw access from commercial services).
 function openCustomTiles(){
   const saved=customTiles(),d=document.createElement("dialog");
-  d.className="agree custom-tiles";
-  d.innerHTML=`<form method="dialog"><h2>Custom tiles</h2>
+  d.className="agree custom-tiles";d.setAttribute("aria-labelledby","custom-tiles-title");
+  d.innerHTML=`<form method="dialog"><h2 id="custom-tiles-title">Custom tiles</h2>
     <p>Map tiles from a provider you choose: a map service's plan, or tiles you host. The map asks that provider for the tiles of the site, so it learns where the site is.</p>
     <label>Tile address<input name="url" required placeholder="https://tiles.example.com/{z}/{x}/{y}.png" value="${esc(saved?.url??"")}"></label>
     <label>Attribution<input name="attribution" required placeholder="© OpenStreetMap contributors" value="${esc(saved?.attribution??"")}"></label>
     <label>Attribution link <input name="link" placeholder="https://www.openstreetmap.org/copyright" value="${esc(saved?.link??"")}"></label>
     <label>Maximum zoom <input name="zoom" type="number" min="1" max="22" value="${saved?.zoom??19}"></label>
     <p class="custom-tiles-error" role="alert"></p>
-    <div class="agree-actions"><button value="save" class="primary">Use these tiles</button>${saved?'<button value="remove">Remove</button>':""}<button value="cancel">Cancel</button></div></form>`;
+    <div class="agree-actions"><button value="save" class="primary">Use these tiles</button>${saved?'<button value="remove" formnovalidate>Remove</button>':""}<button value="cancel" formnovalidate>Cancel</button></div></form>`;
   document.body.append(d);
   const form=d.querySelector("form")!,error=d.querySelector<HTMLElement>(".custom-tiles-error")!;
   form.addEventListener("submit",e=>{
