@@ -7,7 +7,7 @@ import type {TextLine} from "./reconstruct";
 import {unitFor,type DraftHole,type DraftLayer,type DraftSpt,type Field} from "./draft";
 
 export const KILIC_EYE_MODEL={id:"kilic-eye-0.8b",label:"Kilic-Eye 0.8B",repo:"TUSTResearcher/Kilic-Eye-0.8B-ONNX",
-  revision:"0000000000000000000000000000000000000000",downloadMiB:620,
+  revision:"4454f8e787f9d12d42601083f1d2fbb65857545f",downloadMiB:636,
   dtype:{embed_tokens:"q4",decoder_model_merged:"q4"}} as const;
 export const KILIC_EYE_CACHE="geomodel3d-kilic-eye";
 // The user message exactly as in training: an introduction, the page text, and the request.
