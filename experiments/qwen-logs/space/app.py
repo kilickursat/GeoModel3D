@@ -105,11 +105,12 @@ def read(pdf_file, first_page, progress=gr.Progress()):
         except Exception as e:  # noqa: BLE001
             result["error"] = f"{type(e).__name__}: {e}"
             streamer.end()
-    threading.Thread(target=work, daemon=True).start()
+    worker = threading.Thread(target=work, daemon=True); worker.start()
     t0, written = time.time(), ""
     for piece in streamer:
         written += piece
         yield "\n".join(notes + [f"Kilic-Eye is writing… {time.time() - t0:.0f} s"]), written, None, None, None, None
+    worker.join()   # the stream ends just before generate() returns and the answer is stored
     if "error" in result:
         yield "\n".join(notes + [f"Reading failed: {result['error']}"]), written, None, None, None, None; return
     raw = result["out"][0]

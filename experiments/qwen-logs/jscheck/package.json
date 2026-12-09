@@ -1,0 +1,10 @@
+{
+  "name": "kilic-eye-jscheck",
+  "private": true,
+  "type": "module",
+  "description": "Kilic-Eye's ONNX export read with the app's Transformers.js and xgrammar's WebAssembly build (run on Modal).",
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "@mlc-ai/web-xgrammar": "0.1.27"
+  }
+}

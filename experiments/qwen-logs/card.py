@@ -4,7 +4,7 @@ but the text: every number comes from the files it is given."""
 import json
 
 GITHUB = "https://github.com/kilickursat/GeoModel3D"
-CODE_REF = "exp/docling-qwen"   # the branch with this code; "main" once the pull request is merged
+CODE_REF = "main"   # the branch with this code
 APP_URL = "https://kilickursat.github.io/GeoModel3D/"
 BLUE, GREY, INK, MUTED = "#0072B2", "#9A9A9A", "#222222", "#666666"  # Okabe–Ito blue, a neutral grey
 

@@ -29,7 +29,8 @@ export interface DraftSpt { depth:string; blows:string; penetration:string; src:
 export interface DraftHole {
   use:boolean; doc:number; file:string; pages:number[]; kind:"scale"|"table"; ocr:boolean; ocrWhy?:string; samples?:boolean; rangeLabels?:boolean;
   // How a log without a recognised title or heading was read: by its layout, or by the columns pointed out (readColumns).
-  layout?:"found"|"mapped";
+  // "kilic-eye": read by the Kilic-Eye model (kilicEye.ts), every value flagged for checking.
+  layout?:"found"|"mapped"|"kilic-eye";
   core?:CoreSheet&{pages:number[]};
   values:Record<Field,string>; flags:Partial<Record<Field,string>>; src:Partial<Record<Field,TextLine>>;
   schedule?:DraftSchedule;
@@ -182,7 +183,8 @@ export function checkDraft(holes:DraftHole[]):Check[]{
     const id=h.values.id.trim();
     if(hasPendingSchedule(h))add("error","Review the collar schedule. Choose a source row, keep the current fields, or exclude this borehole.",{field:"id"});
     if(h.schedule?.depthForId&&h.schedule.depthForId!==id)add("error",`Final depth was selected for ${h.schedule.depthForId}. Verify the borehole ID or enter the final depth for ${id}.`,{field:"final"});
-    if(h.layout)add("warn",h.layout==="mapped"?"Read with the columns you pointed out: check each depth and description against the page."
+    if(h.layout)add("warn",h.layout==="kilic-eye"?"Read by Kilic-Eye, a local AI model: check every value, depth and description against the page."
+      :h.layout==="mapped"?"Read with the columns you pointed out: check each depth and description against the page."
       :"Read by its layout, as no log title or heading was recognised: check each depth and description against the page.");
     if(h.ocr)add("warn",`Read by OCR (${h.ocrWhy??"a scanned page"}): compare every value and description with the page.`);
     if(!id)add("error","No borehole ID: type its name.",{field:"id"});
