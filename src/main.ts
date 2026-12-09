@@ -24,6 +24,7 @@ import {SectionField,sectionField,availableFields,columnAt,stressAt,unitWeights,
 import {formatValue,propertyDef} from "./properties";
 import {Crs,crsRegistry,projectCrs,findCrs,customCrs,searchCrs,suggestCrs,toProjected,toGeographic,outsideArea} from "./crs";
 import {fetchTerrain,elevationSources,mapSources,covers,tileUrl,parseGsiTile,decodeTerrarium,mapTiles,tileXY,ElevationSource,TileSource} from "./tiles";
+import {createRealistic,realisticMaterial,materialKind} from "./realistic";
 import {applyUnitRules} from "./rules";
 import {reportHtml,loggedIntervalsTable} from "./report";
 import {createInputWorkspace,InputModelContext} from "./input";
@@ -85,9 +86,14 @@ labelRenderer.domElement.className="labels";
 app.appendChild(labelRenderer.domElement);
 const controls=new OrbitControls(camera,renderer.domElement);
 controls.enableDamping=true;
-scene.add(new THREE.HemisphereLight(0xbfd8ff,0x182028,2.1));
+const hemisphere=new THREE.HemisphereLight(0xbfd8ff,0x182028,2.1);
+scene.add(hemisphere);
 const sun=new THREE.DirectionalLight(0xffffff,2.4);
-scene.add(sun);
+scene.add(sun,sun.target);
+// The realistic view (View → Realistic): sky light, shadows, ambient occlusion, anti-aliasing and material textures.
+const realistic=createRealistic(renderer,scene,camera);
+// The model's bounding sphere, as the camera and the sun were last fitted to it.
+const modelSphere=new THREE.Sphere();
 
 // Model geometry is built about a local origin (projected coordinates would lose float32 precision) and the
 // world group carries the vertical exaggeration.
@@ -115,12 +121,12 @@ let origin={x:0,y:0,z:0},extent=1,sectionBuffer=1;
 // `field` colours the section: "units", a stress (sv, u, s) or a measured property. `alignment` is the line the section
 // follows, an index into the project's alignments, or -1 for a straight section by azimuth and offset; `chainage` is
 // the marker on that line, and `step` the step of its table by chainage.
-const view={azimuth:0,offset:0,ve:1,cut:false,flip:false,xray:false,exact:false,volumes:true,horizons:true,boreholes:true,cpts:true,labels:true,terrain:true,map:false,mapSource:"osm",panel:!compact(),hidden:new Set<string>(),field:"units",alignment:-1,chainage:0,step:10};
+const view={azimuth:0,offset:0,ve:1,cut:false,flip:false,xray:false,exact:false,volumes:true,horizons:true,boreholes:true,cpts:true,labels:true,terrain:true,realistic:false,map:false,mapSource:"osm",panel:!compact(),hidden:new Set<string>(),field:"units",alignment:-1,chainage:0,step:10};
 let field:SectionField|null=null,weights:UnitWeight[]=[];
 // The logged materials, where the section shows them (view.field "materials").
 let materials:SectionMaterials|undefined;
 
-interface UnitMaterials { lit:THREE.MeshStandardNodeMaterial; flat:THREE.MeshBasicNodeMaterial }
+interface UnitMaterials { lit:THREE.MeshStandardNodeMaterial; flat:THREE.MeshBasicNodeMaterial; real:THREE.MeshStandardNodeMaterial }
 const volumeMeshes:Array<THREE.Mesh<THREE.BufferGeometry,THREE.Material>>=[];
 const horizonLines:THREE.LineSegments[]=[];
 let holeMesh:THREE.InstancedMesh|null=null;
@@ -183,10 +189,12 @@ function buildContent(){
     geo.computeVertexNormals();
     const materials:UnitMaterials={
       lit:new THREE.MeshStandardNodeMaterial({color:u.color,roughness:.95,metalness:0,transparent:true,depthWrite:false,side:THREE.FrontSide}),
-      flat:new THREE.MeshBasicNodeMaterial({color:u.color,transparent:true,depthWrite:false,side:THREE.FrontSide})
+      flat:new THREE.MeshBasicNodeMaterial({color:u.color,transparent:true,depthWrite:false,side:THREE.FrontSide}),
+      real:realisticMaterial(u.color,materialKind(u.name))
     };
     materials.lit.maskNode=keepFragment;
     materials.flat.maskNode=keepFragment;
+    materials.real.maskNode=keepFragment;
     const mesh=new THREE.Mesh<THREE.BufferGeometry,THREE.Material>(geo,materials.lit);
     mesh.userData.unit=k;
     mesh.userData.materials=materials;
@@ -589,6 +597,8 @@ function fitCamera(){
   camera.far=dist*30;
   updateViewOffset(true);
   sun.position.copy(sphere.center).add(new THREE.Vector3(0.45,-0.7,1).multiplyScalar(dist));
+  modelSphere.copy(sphere);
+  if(view.realistic)realistic.set(true,sun,modelSphere,hemisphere);
   controls.update();
   invalidate();
 }
@@ -820,10 +830,11 @@ function applyDisplay(){
   const cut=cutting(),clear=!solid();
   cutOn.value=cut?1:0;
   for(const m of volumeMeshes){
-    const {lit,flat}=m.userData.materials as UnitMaterials;
-    m.material=view.exact?flat:lit;
+    const {lit,flat,real}=m.userData.materials as UnitMaterials;
+    m.material=view.exact?flat:view.realistic?real:lit;
+    m.castShadow=m.receiveShadow=view.realistic&&!clear;
     m.visible=view.volumes&&!view.hidden.has(model.units[m.userData.unit].id);
-    for(const mat of [lit,flat]){
+    for(const mat of [lit,flat,real]){
       if(mat.transparent!==clear){
         mat.transparent=clear;
         mat.depthWrite=!clear;
@@ -839,12 +850,13 @@ function applyDisplay(){
   for(const o of [fence,fenceLines,waterLine,outline])o.visible=!inside;
   sectionMarks.visible=inside&&!lineOf();
   for(const l of horizonLines)l.visible=view.horizons;
-  if(holeMesh)holeMesh.visible=view.boreholes;
+  if(holeMesh){holeMesh.visible=view.boreholes;holeMesh.castShadow=view.realistic}
   if(cptAxes)cptAxes.visible=view.cpts;
   for(const p of cptPanels)p.visible=view.cpts;
   placeErrorMarkers();
   if(terrainMesh){
     terrainMesh.visible=terrainMesh.userData.flat?view.map&&!!mapLayer:view.terrain;
+    terrainMesh.receiveShadow=view.realistic;
     // A section along a line is underground with nothing cut away in front of it: the ground around is see-through.
     const m=terrainMesh.material as THREE.Material;
     m.opacity=lineOf()?Math.min(m.userData.opacity??1,.28):m.userData.opacity??m.opacity;
@@ -945,6 +957,7 @@ toolbar.innerHTML=`${sheetHead("View")}
       <label><input type="checkbox" data-view="xray">See-through</label>
       <label><input type="checkbox" data-view="terrain" checked>Terrain</label>
       <label><input type="checkbox" data-view="exact" title="Unlit colours, exactly as in the legend">Flat colours</label>
+      <label><input type="checkbox" data-view="realistic" title="Sky light, shadows, shading where surfaces meet, and textures by material">Realistic</label>
     </div>
     <label class="ve-pick"><span>Vertical exaggeration</span><input type="range" class="ve" min="1" max="10" step="0.5"><output class="ve-out"></output></label>
     <div class="geo">
@@ -1817,8 +1830,9 @@ app.addEventListener("click",e=>{
 });
 [...toolbar.querySelectorAll<HTMLInputElement>("[data-view]"),...controlsBar.querySelectorAll<HTMLInputElement>("[data-view]")].forEach(input=>{
   input.onchange=()=>{
-    const key=input.dataset.view as "volumes"|"horizons"|"boreholes"|"cpts"|"labels"|"terrain"|"map"|"cut"|"flip"|"xray"|"exact";
+    const key=input.dataset.view as "volumes"|"horizons"|"boreholes"|"cpts"|"labels"|"terrain"|"map"|"cut"|"flip"|"xray"|"exact"|"realistic";
     view[key]=input.checked;
+    if(key==="realistic")realistic.set(view.realistic,sun,modelSphere,hemisphere);
     if(key==="cut"||key==="flip"||key==="xray")updateSection();else applyDisplay();
     if(key==="map")void updateMap();
     syncControls();
@@ -2309,11 +2323,11 @@ renderer.setAnimationLoop(()=>{
   controls.update();
   stepShift();
   updateTooltip();
-  if(!dirty)return;
-  dirty--;
+  if(!dirty&&!realistic.pending())return;
+  if(dirty){dirty--;realistic.changed()}
   faceCpts();
   try{
-    renderer.render(scene,camera);
+    if(realistic.on)realistic.render();else renderer.render(scene,camera);
     if(softwareQueue&&!checkingFrame){
       checkingFrame=true;
       void softwareQueue.onSubmittedWorkDone().then(()=>{checkingFrame=false},stopRendering);
