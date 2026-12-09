@@ -7,6 +7,7 @@ import type {CollarScheduleMatch,CollarScheduleRow} from "./collarSchedule";
 import {acceptedGridRow,hasPendingSchedule,positionBasis,sourceBoxes,type DraftSchedule} from "./reviewSchedule";
 import {applyUnitRules,lithologyRules,japaneseLithologyRules} from "../rules";
 import {inferUnitOrder} from "../io";
+import {crsFromPrinted} from "../crs";
 import {COLUMNS,EditorTables,emptyTables} from "../tables";
 import type {Borehole} from "../schema";
 import {newEvidenceId,changeEvidenceField,EvidenceCollection,EvidenceRecord,EvidenceSource,EvidenceField} from "../evidence";
@@ -31,6 +32,8 @@ export interface DraftHole {
   // How a log without a recognised title or heading was read: by its layout, or by the columns pointed out (readColumns).
   // "kilic-eye": read by the Kilic-Eye model (kilicEye.ts), every value flagged for checking.
   layout?:"found"|"mapped"|"kilic-eye";
+  // The coordinate system as printed on the log (read by Kilic-Eye), matched in crsPrinted().
+  crsPrinted?:string;
   core?:CoreSheet&{pages:number[]};
   values:Record<Field,string>; flags:Partial<Record<Field,string>>; src:Partial<Record<Field,TextLine>>;
   schedule?:DraftSchedule;
@@ -166,6 +169,15 @@ function draftGrid(used:DraftHole[]):{code?:string;issue?:{hole:DraftHole;field:
   return {code:unknown?undefined:code};
 }
 
+// The system the logs in use print for their eastings and northings: used when every printed name means the same one
+// registry system. Collar schedules decide first (draftGrid).
+export function printedGrid(used:DraftHole[]):{code?:string;names:string[]}{
+  const names=[...new Set(used.filter(h=>h.crsPrinted&&completePair(h,"x","y")).map(h=>h.crsPrinted!.trim()))];
+  const matches=names.map(n=>crsFromPrinted(n));
+  const codes=new Set(matches.map(m=>m.length===1?m[0].code:""));
+  return {names,...(names.length&&codes.size===1&&!codes.has("")?{code:[...codes][0]}:{})};
+}
+
 export function checkDraft(holes:DraftHole[]):Check[]{
   const out:Check[]=[],used=holes.filter(h=>h.use),many=used.length>1;
   const placed=(h:DraftHole)=>{const x=num(h.values.x),y=num(h.values.y),la=num(h.values.lat),lo=num(h.values.lon),ok=(v:number|undefined)=>v!==undefined&&Number.isFinite(v);return (ok(x)&&ok(y))||(ok(la)&&ok(lo))};
@@ -182,6 +194,12 @@ export function checkDraft(holes:DraftHole[]):Check[]{
     const v=Object.fromEntries(FIELDS.map(f=>[f.key,f.numeric?num(h.values[f.key]):undefined])) as Record<Field,number|undefined>;
     const id=h.values.id.trim();
     if(hasPendingSchedule(h))add("error","Review the collar schedule. Choose a source row, keep the current fields, or exclude this borehole.",{field:"id"});
+    if(h.crsPrinted&&completePair(h,"x","y")&&!h.schedule){
+      const found=crsFromPrinted(h.crsPrinted),name=(e:{name:string;code:string})=>`${e.name} (${e.code})`;
+      if(found.length===1)add("note",`The log prints the coordinate system “${h.crsPrinted}”: ${name(found[0])} is used for its easting and northing.`,{field:"x"});
+      else if(found.length)add("warn",`The log prints “${h.crsPrinted}”, which can be ${found.map(name).join(" or ")}: after use, choose it under Coordinates.`,{field:"x"});
+      else add("warn",`The log prints the coordinate system “${h.crsPrinted}”, which is not in the app's list: after use, set it under Coordinates.`,{field:"x"});
+    }
     if(h.schedule?.depthForId&&h.schedule.depthForId!==id)add("error",`Final depth was selected for ${h.schedule.depthForId}. Verify the borehole ID or enter the final depth for ${id}.`,{field:"final"});
     if(h.layout)add("warn",h.layout==="kilic-eye"?"Read by Kilic-Eye, a local AI model: check every value, depth and description against the page."
       :h.layout==="mapped"?"Read with the columns you pointed out: check each depth and description against the page."
@@ -261,6 +279,7 @@ export function draftTables(holes:DraftHole[],files:string[],sources?:EvidenceSo
   t.project={...t.project,name,source:docs.map(d=>d.file).join(", "),
     description:`Borehole logs read from ${docs.map(d=>`${d.file} (page${d.pages.length>1?"s":""} ${pageRanges(d.pages)})`).join(" and ")} and checked in the review.`};
   if(grid.code)t.project.crs=grid.code;
+  else{const printed=printedGrid(used);if(printed.code)t.project.crs=printed.code}
   t.rows.boreholes=used.map(h=>[h.values.id.trim(),...(["x","y","lat","lon","ground","final"] as Field[]).map(k=>cell(h.values[k]))]);
   t.rows.logs=used.flatMap(h=>h.layers.map(l=>[h.values.id.trim(),cell(l.from),cell(l.to),l.unit.trim(),l.description.trim()]));
   t.rows.water=used.filter(h=>h.values.water.trim()).map(h=>[h.values.id.trim(),cell(h.values.water),""]);

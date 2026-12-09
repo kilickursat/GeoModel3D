@@ -87,18 +87,19 @@ export function createRealistic(renderer:THREE.WebGPURenderer,scene:THREE.Scene,
       // Neutral tone mapping keeps hues and saturation closest to the legend colours.
       renderer.toneMapping=enable?THREE.NeutralToneMapping:THREE.NoToneMapping;renderer.toneMappingExposure=1;
       sun.castShadow=enable;
-      hemisphere.intensity=enable?0.9:2.1;
-      sun.intensity=enable?2.2:2.4;
+      hemisphere.intensity=enable?0.6:2.1;
+      sun.intensity=enable?2:2.4;
       if(!enable){scene.environment=null;return}
       // The shadow camera covers the model's bounding sphere, seen from the sun.
       const r=Math.max(sphere.radius,1),cam=sun.shadow.camera as THREE.OrthographicCamera;
       cam.left=cam.bottom=-r;cam.right=cam.top=r;cam.near=0.01*r;cam.far=sun.position.distanceTo(sphere.center)+2*r;
       cam.updateProjectionMatrix();
       sun.target.position.copy(sphere.center);sun.target.updateMatrixWorld();
-      sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-0.0005;sun.shadow.normalBias=0.02*r/100;
+      // A texel of the 2048² map spans 2r/2048 of the model: the normal offset is about two texels, against acne.
+      sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-0.0002;sun.shadow.normalBias=r/512;
       makeEnvironment(sun.position.clone().sub(sphere.center).normalize());
       // The sky is HDR (radiance well above 1): a small share of it lights the model without washing the colours out.
-      scene.environment=environment!;scene.environmentIntensity=0.2;
+      scene.environment=environment!;scene.environmentIntensity=0.15;
       textureScale.value=Math.max(r/60,0.5);
       if(!pipeline)makePipeline();
       settle=12;

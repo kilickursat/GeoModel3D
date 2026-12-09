@@ -135,6 +135,7 @@ export function kilicEyeDrafts(answer:KilicEyeAnswer,at:{doc:number;file:string;
       // A full test is 300 mm; a refusal stops short, and its penetration is in the printed “50/12”, not in the answer.
       penetration:s.refusal?"":"300",src:line?[line]:[]}});
     return {use:true,doc:at.doc,file:at.file,pages:at.pages,kind:"table",layout:"kilic-eye",ocr:at.ocr,...(at.ocrWhy?{ocrWhy:at.ocrWhy}:{}),
+      ...(b.coordinate_system_as_printed?{crsPrinted:b.coordinate_system_as_printed}:{}),
       values,flags,src,layers,...(spt.length?{spt}:{})} satisfies DraftHole;
   });
 }

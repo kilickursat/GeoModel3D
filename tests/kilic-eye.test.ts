@@ -83,3 +83,22 @@ describe("Kilic-Eye answers as drafts",()=>{
     expect(()=>parseKilicEyeAnswer('{"layers":[]}')).toThrow(/no list of boreholes/);
   });
 });
+
+describe("Kilic-Eye's printed coordinate system",()=>{
+  const draft=(printed:string|null)=>kilicEyeDrafts({boreholes:[{borehole_id:"BH-1",depth_unit:"m",position_as_printed:"151269.0 E; 211231.0 N",
+    coordinate_system_as_printed:printed,ground_level:null,final_depth:5,groundwater_depth:null,spt:[],
+    layers:[{top_depth:0,base_depth:5,base_level:null,description:"CLAY",material:"clay"}]}]},{doc:0,file:"x.pdf",pages:[1],ocr:false,lines:[]})[0];
+  it("is kept with the draft and named in the review",async()=>{
+    const {checkDraft,printedGrid}=await import("../src/docread/draft");
+    const h=draft("Lambert 72");
+    expect(h.crsPrinted).toBe("Lambert 72");
+    expect(printedGrid([h]).code).toBe("EPSG:31370");
+    expect(checkDraft([h]).some(c=>c.level==="note"&&/Belgian Lambert 72 \(EPSG:31370\) is used/.test(c.text))).toBe(true);
+  });
+  it("is left for the engineer to choose when the print allows several systems",async()=>{
+    const {checkDraft,printedGrid}=await import("../src/docread/draft");
+    const h=draft("MGA Zone 56");
+    expect(printedGrid([h]).code).toBeUndefined();
+    expect(checkDraft([h]).find(c=>/MGA Zone 56/.test(c.text))?.text).toMatch(/GDA2020 \/ MGA zone 56 \(EPSG:7856\) or GDA94 \/ MGA zone 56 \(EPSG:28356\): after use, choose it under Coordinates/);
+  });
+});
