@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Realistic** in the **View** menu lights the model from a sky drawn in code, lets the sun cast shadows on the units, the terrain and the boreholes, darkens creases where surfaces meet (ambient occlusion), smooths edges over a few frames (temporal anti-aliasing), and draws each unit with a texture for the material its name says (sand, gravel, clay, rock, fill, peat) over its legend colour. Nothing is downloaded for it. The engineering view, with exact legend colours, stays the default.
+- The coordinate system a log prints, as Kilic-Eye reads it, is matched to the app's systems. A name that means one system (Lambert 72 or 2008, RD, the British National Grid, a TUREF TM zone, a UTM zone with its datum) is used for the model, as a collar schedule's is. A name that can mean several (an MGA zone on GDA2020 or GDA94; a Japanese plane rectangular zone on JGD2011, JGD2000 or Tokyo), or none in the list, is shown in the review, and you choose the system under **Coordinates**.
+- three.js 0.187.
+
 ## 0.33.0 — 2026-12-09
 
 - **Read this page with Kilic-Eye** in the document review reads the page shown with Kilic-Eye 0.8B, a small model fine-tuned from Qwen3.5-0.8B to read borehole logs into one fixed format: borehole ID, position and coordinate system as printed, ground level, final depth, water level, layers and SPT tests. It runs on your device (WebGPU, or the CPU where WebGPU is unavailable) from a pinned revision of [TUSTResearcher/Kilic-Eye-0.8B-ONNX](https://huggingface.co/TUSTResearcher/Kilic-Eye-0.8B-ONNX); the first use downloads about 636 MiB. Its decoding is constrained to the format, so every answer is complete. The review shows what it read, and **Use Kilic-Eye's reading for this page** replaces the boreholes read from the page. Every value is flagged for checking and linked to the page line that prints it; numbers not printed on the page are marked. Japanese plane rectangular grids print X as the northing; such positions are swapped and flagged. On 62 real public logs Kilic-Eye finds 54 % of layer boundaries and 58 % of SPT N values; [model card](https://huggingface.co/TUSTResearcher/Kilic-Eye-0.8B).
