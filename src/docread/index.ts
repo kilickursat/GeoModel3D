@@ -178,6 +178,15 @@ export async function readPdfs(files:File[],host:ReviewHost){
       signal.throwIfAborted();
       return suggestPageColumns(source,signal,progress);
     },
+    kilicEye:async(doc,page,signal,progress)=>{
+      const s=states[doc],source=s?.pages.find(p=>p.page===page);
+      if(!source?.lines.length)return {message:"This page has no text yet: read it by OCR first."};
+      const {readPageWithKilicEye}=await import("./kilicEyeClient");
+      signal.throwIfAborted();
+      // Read by OCR when the page was read by the reading model, for the reason kept with it.
+      const why=s!.read.has(page)?s!.why.get(page):undefined;
+      return readPageWithKilicEye(source,{doc,file:s!.file,ocr:!!why,...(why?{ocrWhy:why}:{})},signal,progress);
+    },
     read:async(doc,page,m,pageOnly)=>{
       const s=states[doc];
       if(!s)throw new Error("this document is no longer open");

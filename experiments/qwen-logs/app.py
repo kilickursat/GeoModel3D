@@ -540,7 +540,9 @@ def space_deploy() -> dict:
     readme = (d / "README.md").read_text()
     readme = re.sub(r"^sdk: gradio\n", f"sdk: gradio\nsdk_version: {GRADIO}\n", readme, count=1, flags=re.M)
     (d / "README.md").write_text(readme)
-    api.create_repo(SPACE, repo_type="space", space_sdk="gradio", private=True, exist_ok=True)
+    # Public (owner 12-09: free plan, no private Spaces); the model stays private until the owner publishes it, so
+    # the Space reads it with HF_TOKEN, a secret visitors cannot see (use a read-only token; delete it once public).
+    api.create_repo(SPACE, repo_type="space", space_sdk="gradio", private=False, exist_ok=True)
     api.add_space_secret(SPACE, "HF_TOKEN", os.environ.get("HF_TOKEN") or os.environ["HUGGING_FACE_HUB_TOKEN"])
     api.upload_folder(folder_path=str(d), repo_id=SPACE, repo_type="space", commit_message="Kilic-Eye playground")
     rt = api.get_space_runtime(SPACE)

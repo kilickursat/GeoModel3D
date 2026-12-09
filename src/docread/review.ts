@@ -5,6 +5,8 @@
 // boreholes to the Input data tables, which check them again as typed data.
 import type {Doc} from "./pdftext";
 import {reviewQwenColumns,type SuggestColumns} from "./reviewQwenColumns";
+import {reviewKilicEye} from "./reviewKilicEye";
+import type {ReadWithKilicEye} from "./kilicEyeClient";
 import {DraftHole,Check,FIELDS,Field,checkDraft,draftTables,captureDraftEvidence,evidenceField,unitFor,pageRanges,num} from "./draft";
 import {FEET_DEPTH_REASON,type TextLine,type ColumnMapping} from "./reconstruct";
 import {clearedPositionFields,decideSchedule,drilledLengthIssue,drilledLengthRow,hasPendingSchedule,positionBasis,positionFields,rowSelectionIssue,scheduleValueLines,useDrilledLength} from "./reviewSchedule";
@@ -25,6 +27,8 @@ export interface Mapper {
   lines(doc:number,page:number):TextLine[]|undefined;
   read(doc:number,page:number,m:ColumnMapping,pageOnly?:boolean):ReturnType<Rereader>;
   suggest?:SuggestColumns;
+  // Reads the page with Kilic-Eye, the local borehole-log model (kilicEye.ts).
+  kilicEye?:ReadWithKilicEye;
 }
 export type Rereader=(doc:number,page:number)=>Promise<{holes:DraftHole[];unread:Unread[];ocr:OcrRead[]}>;
 
@@ -60,6 +64,7 @@ export function createReview(host:ReviewHost){
     <span class="dr-readby"></span><button class="dr-ocr" title="Read this page by OCR instead of its own text" hidden>Read by OCR</button><button class="dr-map" title="Tap a depth and then a description on this page; pages laid out alike are read the same way" hidden>Map columns</button>
     <span class="dr-gap"></span><button class="dr-zoom" data-zoom="-1" aria-label="Zoom out">−</button><button class="dr-zoom" data-zoom="0">Fit width</button><button class="dr-zoom" data-zoom="1" aria-label="Zoom in">+</button></div>
     <div class="dr-column-check" hidden></div>
+    <div class="dr-kilic-eye" hidden></div>
     <div class="dr-scroll"><div class="dr-sheet"><canvas></canvas><div class="dr-boxes"></div></div><p class="dr-page-note"></p></div></div>
 </div><datalist id="dr-units"></datalist>`;
   const $=<T extends Element>(s:string)=>el.querySelector<T&HTMLElement>(s)!;
@@ -72,6 +77,8 @@ export function createReview(host:ReviewHost){
     await applyMapping(c,{doc,page,lines:mapper.lines(doc,page)??[]},true);
   });
   closing.push(columnReview.close);
+  const kilicEyeReview=reviewKilicEye($(".dr-kilic-eye"),async(doc,page,drafts)=>applyKilicEye(doc,page,drafts));
+  closing.push(kilicEyeReview.close);
 
   // ---------- the side: checks, boreholes, the borehole shown, pages not read ----------
 
@@ -154,7 +161,7 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
         l.flag?`<tr class="dr-why" data-key="${key}"><td></td><td colspan="5">${esc(l.to)} m: ${esc(l.flag)} <button class="dr-ok" data-ok="${key}">Looks right</button></td></tr>`:""}`;
     };
     panel.innerHTML=`<div class="dr-fields">${FIELDS.map(field).join("")}</div>${h.schedule?`<div class="dr-schedule-slot">${schedulePanel(h)}</div>`:""}
-<div class="dr-layers-head"><b>Layers</b><span>${h.rangeLabels?"read from labelled depth ranges in the graphic log":h.kind==="table"?"read from the From and To columns of a table":h.samples?"read from the sample depths that start the descriptions, by the depth scale on the page":"read by the depth scale on the page"}${h.ocr?`, by OCR (${esc(h.ocrWhy??"a scanned page")})`:""}</span><button class="dr-add">Add layer</button></div>
+<div class="dr-layers-head"><b>Layers</b><span>${h.layout==="kilic-eye"?"read by Kilic-Eye from the page text":h.rangeLabels?"read from labelled depth ranges in the graphic log":h.kind==="table"?"read from the From and To columns of a table":h.samples?"read from the sample depths that start the descriptions, by the depth scale on the page":"read by the depth scale on the page"}${h.ocr?`, by OCR (${esc(h.ocrWhy??"a scanned page")})`:""}</span><button class="dr-add">Add layer</button></div>
 <div class="dr-table-wrap"><table class="dr-layers"><thead><tr><th></th><th>From (m)</th><th>To (m)</th><th>Unit</th><th>Description</th><th></th></tr></thead><tbody>${h.layers.map(layer).join("")}</tbody></table>${
       h.layers.length?"":'<p class="dr-empty">No layers: add them, or leave this borehole out.</p>'}</div>${spt(h)}${core(h)}`;
     $("#dr-units").innerHTML=[...new Set([...holes.flatMap(h=>h.layers.map(l=>l.unit.trim())),...RULE_UNITS])].filter(Boolean).map(u=>`<option value="${esc(u)}">`).join("");
@@ -258,6 +265,7 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
     mapButton.textContent=mapping?"Stop mapping":"Map columns";
     mapButton.disabled=busy;
     columnReview.show(view.doc,view.page,mapper?.suggest,ready&&!excluded&&!busy&&!saving&&!mapping);
+    kilicEyeReview.show(view.doc,view.page,mapper?.kilicEye,ready&&!excluded&&!busy&&!saving&&!mapping);
     const size=sizes.get(key(view.doc,view.page))??{width:1275,height:1650};
     const fit=Math.max(240,scroller.clientWidth-24),css=Math.round(fit*(ZOOMS[view.zoom]??1));
     sheet.style.width=`${css}px`;
@@ -529,6 +537,20 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
         :"Nothing could be read with these columns: tap another depth, then a description.");
     }catch(err){if(!closed)say(`These columns could not be read: ${(err as Error).message}`)}
     finally{busy=false;if(!closed){$(".dr-side").inert=false;renderChecks();showPage()}}
+  }
+
+  // Kilic-Eye's reading of a page replaces the boreholes read from that page (asking first if they were corrected).
+  async function applyKilicEye(doc:number,page:number,drafts:DraftHole[]){
+    if(busy||saving||closed||view.doc!==doc||view.page!==page)return;
+    const replaced=holes.filter(h=>h.doc===doc&&h.pages.includes(page));
+    if(replaced.length&&edited&&!confirm(`Use Kilic-Eye's reading for page ${page}? It replaces ${plural(replaced.length,"borehole")} read from this page, with your corrections to them.`))return;
+    const keep=holes.filter(h=>!replaced.includes(h));
+    const before=keep.filter(h=>h.doc<doc||h.doc===doc&&Math.min(...h.pages)<page),after=keep.filter(h=>!before.includes(h));
+    holes=[...before,...drafts,...after];
+    unread=unread.filter(u=>!(u.doc===doc&&u.page===page));
+    captureDraftEvidence(drafts,sources,(d,p)=>sizes.get(key(d,p)));
+    renderAll();select(before.length);
+    say(`Using Kilic-Eye's reading for page ${page}: ${plural(drafts.length,"borehole")}. Check every flagged value against the page.`);
   }
 
   // ---------- leaving ----------
