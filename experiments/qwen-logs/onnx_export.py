@@ -305,15 +305,20 @@ def stage_quant() -> dict:
 
 
 @app.function(**BIG)
-def stage_build(variant: str = "") -> dict:
+def stage_build(variant: str = "", run: str = RUN) -> dict:
     """Kilic-Eye's weights in onnx-community's graphs: the fp32 graphs (for the check), and their own q4 graphs with
     every weight replaced by name, the 4-bit tensors made with the conventions that reproduce theirs exactly."""
     import shutil, onnx, numpy as np
     from onnx import numpy_helper
     from huggingface_hub import hf_hub_download, snapshot_download
+    output = pathlib.Path("/vol/onnx") / run
+    output.mkdir(parents=True, exist_ok=True)
+    if run != RUN:
+        for source in ("schema.json","system_prompt.txt"):
+            shutil.copy(OUT / source, output / source)
     snapshot_download(SRC, revision=REV, allow_patterns=[f"onnx/{s}_q4.onnx*" for s in GRAPHS], local_dir=str(SRC_DIR))
-    v = json.loads(variant) if variant else json.loads((OUT / "q4_variant.json").read_text())
-    state = torch_state(f"/vol/runs/{RUN}/final")
+    v = json.loads(variant) if variant else json.loads((output / "q4_variant.json").read_text())
+    state = torch_state(f"/vol/runs/{run}/final")
     report = {}
     for stem in GRAPHS:
         mapping = mapping_of(stem)
@@ -324,7 +329,7 @@ def stage_build(variant: str = "") -> dict:
                 k, tn = mapping[t.name]
                 kilic[t.name] = TRANSFORMS[tn](state[k], tuple(t.dims)).astype(inits[t.name].dtype)
                 t.CopyFrom(numpy_helper.from_array(kilic[t.name], t.name))
-        fp32 = OUT / "fp32" / f"{stem}.onnx"; fp32.parent.mkdir(parents=True, exist_ok=True)
+        fp32 = output / "fp32" / f"{stem}.onnx"; fp32.parent.mkdir(parents=True, exist_ok=True)
         for f in fp32.parent.glob(f"{stem}.onnx*"):
             f.unlink()
         onnx.save_model(m, str(fp32), save_as_external_data=True, all_tensors_to_one_file=True, location=f"{stem}.onnx_data", size_threshold=1024)   # small tensors inline: ONNX Runtime reads shape constants while loading
@@ -344,7 +349,7 @@ def stage_build(variant: str = "") -> dict:
             if t.name in new:
                 assert new[t.name].shape == qw[t.name].shape and new[t.name].dtype == qw[t.name].dtype, t.name
                 t.CopyFrom(numpy_helper.from_array(new[t.name], t.name)); replaced += 1
-        q4 = OUT / "onnx" / f"{stem}_q4.onnx"; q4.parent.mkdir(parents=True, exist_ok=True)
+        q4 = output / "onnx" / f"{stem}_q4.onnx"; q4.parent.mkdir(parents=True, exist_ok=True)
         for f in q4.parent.glob(f"{stem}_q4.onnx*"):
             f.unlink()
         onnx.save_model(qm, str(q4), save_as_external_data=True, all_tensors_to_one_file=True, location=f"{stem}_q4.onnx_data", size_threshold=1024)   # small tensors inline: ONNX Runtime reads shape constants while loading
@@ -352,12 +357,13 @@ def stage_build(variant: str = "") -> dict:
         report[stem] = {"q4_tensors": len(plan), "replaced": replaced, "float_kept_from_source": float_left[:6],
                         "q4_bytes": sum(f.stat().st_size for f in q4.parent.glob(f"{stem}_q4.onnx*"))}
     for name in META:
-        shutil.copy(hf_hub_download(SRC, name, revision=REV), OUT / name)
-    gc = json.loads((OUT / "generation_config.json").read_text())
+        shutil.copy(hf_hub_download(SRC, name, revision=REV), output / name)
+    gc = json.loads((output / "generation_config.json").read_text())
     gc.update({"do_sample": False, "eos_token_id": [248046, 248044], "pad_token_id": 248044})
     for k in ("temperature", "top_k", "top_p"):
         gc.pop(k, None)
-    (OUT / "generation_config.json").write_text(json.dumps(gc, indent=2))
+    (output / "generation_config.json").write_text(json.dumps(gc, indent=2))
+    (output/"build-report.json").write_text(json.dumps(report))
     VOL.commit()
     return report
 
@@ -498,6 +504,57 @@ def stage_js() -> dict:
     return {"stderr": p.stderr[-1500:], "returncode": p.returncode, "cases": out}
 
 
+
+@app.function(**BIG)
+def check_access():
+    """Confirm account and artifact availability. Never return secret values."""
+    from huggingface_hub import HfApi
+    api = HfApi()
+    return {"owner":api.whoami()["name"],
+            "heads":{r:api.model_info(r).sha for r in (REPO, REPO.removesuffix("-ONNX"))},
+            "maps":{g:len(mapping_of(g)) for g in GRAPHS}}
+
+
+@app.function(image=modal.Image.debian_slim(python_version="3.12"),volumes={"/vol":VOL},timeout=240)
+def export_digests():
+    """Read the actual runtime graph, weights, tokenizer and prompt on the test volume."""
+    import hashlib
+    result={}
+    for name in (RUN,"kilic-eye-v2-r2"):
+        root=pathlib.Path("/vol/onnx")/name
+        files=[root/f for f in [*META,"schema.json","system_prompt.txt"]]
+        files.extend(sorted((root/"onnx").glob("*_q4.onnx*")))
+        result[name]={}
+        for path in files:
+            with path.open("rb") as fp:
+                result[name][path.relative_to(root).as_posix()]=hashlib.file_digest(fp,"sha256").hexdigest()
+    return result
+
+
+@app.function(image=node_image, cpu=4, memory=10240, timeout=2400, max_containers=8, volumes={"/vol":VOL})
+def js_batch(run: str, cases: list) -> list:
+    """Run the app's actual masked decoder on text, keeping answers separate from the prompts."""
+    import subprocess, shutil, tempfile
+    src = pathlib.Path("/vol/onnx") / run
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        dest = root / "model"
+        (dest/"onnx").mkdir(parents=True)
+        for name in META:
+            shutil.copy(src/name, dest/name)
+        for f in (src/"onnx").glob("*_q4.onnx*"):
+            shutil.copy(f, dest/"onnx"/f.name)
+        path = root/"cases.json"
+        path.write_text(json.dumps([{"id":c["id"],"document":c["document"]} for c in cases], ensure_ascii=False))
+        p = subprocess.run(["node","/opt/jscheck/check.mjs",str(dest),str(src/"schema.json"),
+                            str(src/"system_prompt.txt"),str(path)], cwd="/opt/jscheck",capture_output=True,text=True)
+        if p.returncode:
+            raise RuntimeError(p.stderr[-1800:])
+        rows=[json.loads(line) for line in p.stdout.splitlines() if line.startswith("{")]
+        if [r["id"] for r in rows]!=[c["id"] for c in cases]:
+            raise RuntimeError("Incomplete JS batch")
+        return rows
+
 @app.function(**BIG)
 def stage_upload(private: bool = False) -> dict:
     """The ONNX folder (q4 graphs, configs, tokenizer, prompt, schema, card) to a public Hugging Face repo (owner 12-09)."""
@@ -565,10 +622,61 @@ Q4_VARIANT = {"zero_in_range": True, "half_up": False, "q_after_zp": True}
 
 
 @app.local_entrypoint()
-def main(stage: str = "map"):
+def main(stage: str = "map", run: str = RUN):
+    if not __import__("re").fullmatch(r"kilic-eye-v[1-9][0-9]*(?:-r[1-9][0-9]*)?",run):
+        raise ValueError("Use a versioned Kilic-Eye run name")
+    if run != RUN and stage not in {"build","suite","international","documents"}:
+        raise ValueError("Only build and suite support candidate runs. No candidate can be uploaded here.")
+    if stage == "access":
+        print(check_access.remote())
+        return
+    if stage=="digests":
+        cache=pathlib.Path(__file__).resolve().parents[2]/".cache"
+        data=export_digests.remote()
+        (cache/"kilic-r2"/"export-hashes.json").write_text(json.dumps(data,indent=1),encoding="utf-8")
+        ref=json.loads((cache/"kilic-eye-review"/"artifacts.json").read_bytes())["onnx"]
+        diff=[f for f,d in data[RUN].items() if d!=ref["files"][f]["sha256"]]
+        print("v1",ref["revision"],len(data[RUN]),"files, differences",diff)
+        return
+    if stage in ("suite","international","documents"):
+        import hashlib
+        here=pathlib.Path(__file__).resolve().parent
+        out=here.parents[1]/".cache"/("kilic-v2" if stage=="suite" else "kilic-r2")
+        if stage=="documents":
+            cases=json.loads((out/"documents.json").read_bytes())
+        else:
+            cases = json.loads((here/"regression.json").read_text(encoding="utf-8"))
+            if stage=="international":
+                from international import suite
+                cases+=suite()
+        if len({r["id"] for r in cases})!=len(cases):
+            raise ValueError("Duplicate case id")
+        # Never pass labels or descriptions to a model worker.
+        cases=[dict(id=c["id"],document=c["document"]) for c in cases]
+        hashes={c["id"]:hashlib.sha256(c["document"].encode()).hexdigest() for c in cases}
+        path=out/(f"{run}-q4.json" if stage=="suite" else f"{run}-{stage}-q4.json")
+        rows=[]
+        if stage!="suite" and path.exists():
+            rows=json.loads(path.read_bytes())
+            if any(hashes.get(r["id"])!=r["input_sha256"] for r in rows):
+                raise ValueError("Evaluation inputs changed. Use a new benchmark directory.")
+            complete={r["id"] for r in rows}
+            cases=[c for c in cases if c["id"] not in complete]
+        if not cases:
+            print("Complete",len(rows))
+            return
+        batches = [cases[i::8] for i in range(8) if cases[i::8]]
+        out.mkdir(exist_ok=True, parents=True)
+        for result in js_batch.map([run]*len(batches),batches,order_outputs=False):
+            for r in result:
+                r["input_sha256"]=hashes[r["id"]]
+            rows.extend(result)
+            print(run, len(rows), "of",len(hashes), flush=True)
+            path.write_text(json.dumps(rows, ensure_ascii=False),encoding="utf-8")
+        return
     if stage == "check-logs":
         print(json.dumps(stage_check.remote(n_tokens=400, logs_only=True), indent=1, default=str, ensure_ascii=False)); return
     if stage == "build":
-        print(json.dumps(stage_build.remote(variant=json.dumps(Q4_VARIANT)), indent=1, default=str)); return
+        print(json.dumps(stage_build.remote(variant=json.dumps(Q4_VARIANT), run=run), indent=1, default=str)); return
     fn = {"map": stage_map, "quant": stage_quant, "build": stage_build, "check": stage_check, "js": stage_js, "upload": stage_upload, "quant-exact": stage_quant_exact, "quant-diff": stage_quant_diff}[stage]
     print(json.dumps(fn.remote(), indent=1, default=str, ensure_ascii=False))

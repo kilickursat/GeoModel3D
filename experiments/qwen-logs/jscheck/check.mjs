@@ -71,7 +71,7 @@ for (const c of JSON.parse(fs.readFileSync(casesPath, "utf8"))) {
   const matcher = await xgr.GrammarMatcher.createGrammarMatcher(grammar);
   const processors = new LogitsProcessorList(); processors.push(new SchemaMask(matcher, VOCAB, promptLength));
   const t1 = Date.now();
-  const out = await model.generate({...inputs, do_sample: false, max_new_tokens: 3000, logits_processor: processors, eos_token_id: STOP});
+  const out = await model.generate({...inputs, do_sample: false, max_new_tokens: 4000, logits_processor: processors, eos_token_id: STOP});
   const ids = Array.from(out.data).slice(promptLength).map(Number);
   const text = tokenizer.decode(ids, {skip_special_tokens: true});
   let ok = true; try { JSON.parse(text); } catch { ok = false; }

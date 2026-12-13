@@ -39,6 +39,10 @@ image = (
     .env({"HF_HOME": "/vol/hf", "TOKENIZERS_PARALLELISM": "false", "PYTHONPATH": "/root", "TRITON_DEFAULT_FP_FUSION": "1"})
     .add_local_file(HERE / "common.py", "/root/common.py")
     .add_local_file(HERE / "synth.py", "/root/synth.py")
+    .add_local_file(HERE / "refinement.py", "/root/refinement.py")
+    .add_local_file(HERE / "polyglot.py", "/root/polyglot.py")
+    .add_local_file(HERE / "document_suite.py", "/root/document_suite.py")
+    .add_local_file(HERE / "frozen_probe.py", "/root/frozen_probe.py")
     .add_local_file(HERE.parent / "docling-qwen" / "schema.json", "/root/schema.json")
     .add_local_file(HERE / "card.py", "/root/card.py")
     .add_local_file(HERE / "example.py", "/root/example.py")
@@ -146,10 +150,33 @@ def gen_shard(start: int, count: int, out: str, guard: bool = False) -> dict:
 
 # ---------- training ----------
 
+@APP.function(image=image, volumes={"/vol": VOL}, timeout=900)
+def make_refinement(multilingual: bool = False) -> dict:
+    import hashlib, refinement, jsonschema
+    if multilingual:
+        import polyglot as refinement
+    rows = refinement.build()
+    schema = jsonschema.Draft202012Validator(json.loads(pathlib.Path("/root/schema.json").read_text()))
+    for r in rows:
+        schema.validate(json.loads(r["target"]))
+    path = pathlib.Path("/vol/train") / refinement.RUN / "examples.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(json.dumps(r, ensure_ascii=False)+"\n" for r in rows).encode()
+    if path.exists() and path.read_bytes()!=body:
+        raise ValueError("Use a new run ID for changed training data")
+    path.write_bytes(body)
+    VOL.commit()
+    return {"count":len(rows),"sha256":hashlib.sha256(body).hexdigest(),
+            **(refinement.describe(rows) if multilingual else {})}
+
+
 @APP.function(image=image, gpu="H100", volumes={"/vol": VOL}, secrets=SECRETS, timeout=86400, memory=65536)
 def train(data: str, run: str, epochs: float = 1.0, lr: float = 2e-5, max_len: int = 8192, accum: int = 16,
-          resume: str = "", ckpt_every: int = 100) -> dict:
+          resume: str = "", ckpt_every: int = 100, multilingual: bool = False) -> dict:
     import math, torch
+    if (pathlib.Path("/vol/runs") / run / "final").exists():
+        raise ValueError("Run already completed. Choose a new run name.")
+    torch.manual_seed(438)
     from transformers import AutoModelForImageTextToText, AutoProcessor
     import common
     proc = AutoProcessor.from_pretrained(QWEN)
@@ -166,8 +193,19 @@ def train(data: str, run: str, epochs: float = 1.0, lr: float = 2e-5, max_len: i
     for f in sorted(pathlib.Path(f"/vol/train/{data}").glob("*.jsonl")):
         rows += [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
     rows = [r for r in rows if "error" not in r]
-    examples, skipped = [], 0
-    for r in rows:
+    examples, skipped, dev = [], 0, []
+    devrows = []
+    if multilingual:
+        import polyglot
+        # Separate synthetic seeds. Original examples here measure retention only.
+        devrows=[polyglot.make(lang,19200000+i) for i,lang in enumerate(polyglot.TERMS)]
+        used={r["input"] for r in rows}
+        candidates=[v for p in sorted(pathlib.Path("/vol/train/v1").glob("*.jsonl"))
+                    for line in p.read_text().splitlines() if line and "error" not in (v:=json.loads(line))
+                    and v["input"] not in used and len(v["input"])<9000 and json.loads(v["target"])["boreholes"]]
+        devrows.extend(random.Random(901).sample(candidates,len(devrows)))
+        assert not used.intersection(r["input"] for r in devrows)
+    for index,r in enumerate(rows+devrows):
         messages = [{"role": "system", "content": [{"type": "text", "text": common.SYSTEM}]},
                     {"role": "user", "content": [{"type": "text", "text": INTRO + ":\n\n" + r["input"] + "\n\nReturn the boreholes as JSON."}]}]
         try:
@@ -180,8 +218,10 @@ def train(data: str, run: str, epochs: float = 1.0, lr: float = 2e-5, max_len: i
             prompt = prompt[0]
         answer = tok(r["target"], add_special_tokens=False)["input_ids"] + end
         if len(prompt) + len(answer) > max_len:
+            if index>=len(rows):
+                raise ValueError("Dev example exceeds context budget")
             skipped += 1; continue
-        examples.append((prompt, answer))
+        (examples if index<len(rows) else dev).append((prompt,answer))
     rng = random.Random(0)
     steps_total = math.ceil(len(examples) * epochs / accum)
     params = [p for p in model.parameters() if p.requires_grad]
@@ -205,6 +245,26 @@ def train(data: str, run: str, epochs: float = 1.0, lr: float = 2e-5, max_len: i
         del state
         print(f"resumed from step {step} ({seen} examples)", flush=True)
     model.train()
+    # Preserve the original trainer for v1/R1. In R2 give longer answers more
+    # influence, capped for noisy OCR, and retain a development loss trace.
+    scales=[min(2.0,math.sqrt(len(answer)/500)) for _,answer in examples] if multilingual else [1.0]*len(examples)
+    mean_scale=sum(scales)/len(scales)
+    validation=[]
+    def monitor():
+        model.eval()
+        values=[]
+        with torch.inference_mode(),torch.autocast("cuda",dtype=torch.bfloat16):
+            for prompt,answer in dev:
+                ids=torch.tensor([prompt+answer],device="cuda")
+                labels=torch.tensor([[-100]*len(prompt)+answer],device="cuda")
+                values.append(float(model(input_ids=ids,labels=labels).loss))
+        split=len(values)//2
+        row={"step":step,"new":sum(values[:split])/split,"retention":sum(values[split:])/split}
+        validation.append(row)
+        print("development",row,flush=True)
+        model.train()
+    if dev:
+        monitor()
     for i, k in enumerate(order):
         if i < start:
             continue
@@ -212,16 +272,19 @@ def train(data: str, run: str, epochs: float = 1.0, lr: float = 2e-5, max_len: i
         ids = torch.tensor([prompt + answer], device="cuda")
         labels = torch.tensor([[-100] * len(prompt) + answer], device="cuda")
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss = model(input_ids=ids, labels=labels).loss / accum
+            loss = model(input_ids=ids, labels=labels).loss / accum * (scales[k]/mean_scale)
         loss.backward()
         run_loss += loss.item() * accum; run_n += 1; seen += 1
         if (i + 1) % accum == 0 or i == len(order) - 1:
             torch.nn.utils.clip_grad_norm_(params, 1.0)
             opt.step(); sched.step(); opt.zero_grad(set_to_none=True); step += 1
+            if dev and (step%24==0 or step==steps_total):
+                monitor()
             if step % 10 == 0 or step == steps_total:
                 log.append({"step": step, "of": steps_total, "examples": seen, "loss": round(run_loss / run_n, 4),
                             "lr": sched.get_last_lr()[0], "minutes": round((time.time() - t0) / 60, 1)})
                 (outdir / "log.json").write_text(json.dumps(log, indent=0)); VOL.commit()
+                print(log[-1], flush=True)
                 run_loss = run_n = 0
             if step % ckpt_every == 0 and step < steps_total:
                 ckpt.parent.mkdir(exist_ok=True); tmp = ckpt.with_suffix(".tmp")
@@ -233,6 +296,8 @@ def train(data: str, run: str, epochs: float = 1.0, lr: float = 2e-5, max_len: i
     (outdir / "log.json").write_text(json.dumps(log, indent=0))
     result = {"run": run, "examples": len(examples), "skipped_too_long": skipped, "steps": step, "frozen_params": frozen,
               "minutes": round((time.time() - t0) / 60, 1), "last": log[-3:]}
+    if dev:
+        result.update(validation=validation,lr=lr,resume=resume)
     (outdir / "train_result.json").write_text(json.dumps(result))
     if ckpt.exists():
         ckpt.unlink()   # the final weights are saved; the ~9 GB checkpoint is no longer needed
@@ -241,6 +306,39 @@ def train(data: str, run: str, epochs: float = 1.0, lr: float = 2e-5, max_len: i
 
 
 # ---------- evaluation on real public logs ----------
+
+@APP.function(image=image, gpu="H100", volumes={"/vol": VOL}, timeout=1200)
+def attribution(docs: dict, continuation: bool = False):
+    import frozen_probe
+    if continuation:
+        return frozen_probe.continuation(docs, INTRO)
+    return frozen_probe.run(docs, INTRO)
+
+@APP.function(image=image, volumes={"/vol": VOL}, timeout=900)
+def replay_text(cases: list) -> dict:
+    """Reconstruct native inputs with the same fonts, PDF engine and processor as Reader."""
+    import common, pypdfium2 as pdfium
+    from transformers import AutoProcessor
+    proc=AutoProcessor.from_pretrained(QWEN,local_files_only=True)
+    original={r["id"]:r for r in json.loads(pathlib.Path("/vol/eval/eval-kilic-eye-v1-20261207-073516.json").read_text())}
+    out={}
+    for case in cases:
+        k=case["id"]
+        if "PP-OCRv6" in original[k]["read"]["sources"]:
+            continue
+        texts=[]
+        with pdfium.PdfDocument(f"/vol/pdfs-eval/{case['report']}/{case['file']}") as pdf:
+            for n in case["pages"]:
+                page=pdf[n-1]
+                scale=min(common.READ_DPI/72,(common.MAX_READ_PIXELS/(page.get_width()*page.get_height()))**.5)
+                texts.append(f"--- page {n} ---\n"+common.layout_text(common.text_layer_lines(page,scale),page.get_width()*scale))
+        doc="\n\n".join(texts)
+        msgs=[{"role":"system","content":[{"type":"text","text":common.SYSTEM}]},
+              {"role":"user","content":[{"type":"text","text":INTRO+":\n\n"+doc+"\n\nReturn the boreholes as JSON."}]}]
+        ids=proc.apply_chat_template(msgs,enable_thinking=False,add_generation_prompt=True,tokenize=True,
+                                     return_dict=True,return_tensors="pt")["input_ids"]
+        out[k]={"tokens":ids.shape[1],"archived":original[k]["extract"]["prompt_tokens"],"text":doc}
+    return out
 
 @APP.function(image=image, volumes={"/vol": VOL}, timeout=3600)
 def fetch_eval(sources: list[dict]) -> dict:
@@ -311,6 +409,13 @@ class Reader:
         except Exception as e:
             res["error"] = f"{type(e).__name__}: {e}"
         return res
+
+
+@APP.function(image=image, volumes={"/vol":VOL}, timeout=900, cpu=4)
+def render_benchmark(fixtures: list, public: list, usgs: bytes):
+    import document_suite
+    fields=document_suite.field_inputs(public,usgs)
+    return fields,document_suite.synthetic_pdfs(fixtures)
 
 
 # ---------- the real test set: logs that print their position, with answer keys from git history ----------
@@ -555,7 +660,78 @@ def main(stage: str = "gen", n: int = 6000, shard: int = 100, data: str = "v1", 
          lr: float = 2e-5, start: int = 0, only: str = "", guard: bool = False, repo: str = "TUSTResearcher/Kilic-Eye-0.8B",
          base_eval: str = "", tuned_eval: str = "", upload: bool = False, public: bool = False, file: str = ""):
     out = ROOT / ".cache" / "qwen-logs"; out.mkdir(parents=True, exist_ok=True)
-    if stage == "gen":
+    if stage == "continuation":
+        base = ROOT / ".cache" / "kilic-v2"
+        rows = json.loads((base/"replay-text.json").read_text(encoding="utf-8"))
+        result = attribution.remote({k:v["text"] for k,v in rows.items()}, continuation=True)
+        (base/"continuation.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        print(len(result)//2,"paired prefixes")
+    elif stage == "probe":
+        base = ROOT / ".cache" / "kilic-v2"
+        cases,_=eval_cases()
+        base.mkdir(parents=True,exist_ok=True)
+        cases=[case for case in cases if case["report"]!="tmr"]
+        (base/"keys.json").write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+        rows = replay_text.remote([{k:c[k] for k in ("id","file","report","pages")} for c in cases])
+        (base/"replay-text.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+        pairs=[(v["tokens"],v["archived"]) for v in rows.values()]
+        print("Token lengths agree", sum(i==j for i,j in pairs),len(pairs),pairs[:5],flush=True)
+        if not pairs or any(i!=j for i,j in pairs):
+            raise ValueError("Check processor, fonts and PDF engine before probing")
+        result = attribution.remote({k:v["text"] for k,v in rows.items()})
+        (base/"frozen-probe.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        print({k:len(v) for k,v in result.items()})
+    elif stage == "render":
+        import document_suite, international, hashlib, urllib.request
+        base=ROOT/".cache"/"kilic-r2"
+        base.mkdir(exist_ok=True,parents=True)
+        US=pathlib.Path(file).read_bytes() if file else urllib.request.urlopen(document_suite.URL,timeout=60).read()
+        if hashlib.sha256(US).hexdigest()!=document_suite.USGS:
+            raise ValueError("USGS source hash mismatch")
+        items=[{"id":c["id"],"document":c["document"]} for c in international.suite()
+               if c["layout"]=="interval" and c["lang"] in ("en","tr","nl","fr","de","es","zh","ko","ru","vi")]
+        public=[{k:c[k] for k in ("id","layout","file","sha256","pages")} for c in document_suite.historic_cases()]
+        field,rendered=render_benchmark.remote(items,public,US)
+        (base/"rendered.json").write_text(json.dumps(rendered,ensure_ascii=False),encoding="utf-8")
+        (base/"documents.json").write_text(json.dumps(rendered+field,ensure_ascii=False),encoding="utf-8")
+        print([(r["id"],len(r["document"])) for r in field+rendered])
+    elif stage == "regress":
+        import document_suite, polyglot
+        if run!=polyglot.RUN:
+            raise ValueError("Specify the isolated R2 run")
+        base=ROOT/".cache"/"kilic-r2"
+        base.mkdir(exist_ok=True,parents=True)
+        cases=[c for c in eval_cases()[0] if c["report"]!="tmr"]+[document_suite.tmr_key()]
+        if len(cases)!=62 or len(set(c["id"] for c in cases))!=62:
+            raise ValueError("Expected exactly 62 unique cases")
+        path=base/f"{run}-field-bf16.json"
+        rows=json.loads(path.read_bytes()) if path.exists() else []
+        done={r["id"] for r in rows if not r.get("error")}
+        rows=[r for r in rows if r["id"] in done]
+        missing=[c for c in cases if c["id"] not in done]
+        for result in Reader(model_path=run).read.map(missing,order_outputs=False):
+            rows.append(result)
+            print(run,len(rows),"/",len(cases),result.get("error",""),flush=True)
+            path.write_text(json.dumps(rows,ensure_ascii=False),encoding="utf-8")
+        print(summarise(rows))
+    elif stage == "multilingual":
+        import polyglot
+        base=ROOT/".cache"/"kilic-r2"
+        base.mkdir(exist_ok=True,parents=True)
+        meta=make_refinement.remote(True)
+        (base/"dataset.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
+        print({k:v for k,v in meta.items() if k!="hashes"},flush=True)
+        if meta["count"]!=1152 or meta["scans"]<220 or meta["recovery"]<97:
+            raise ValueError("R2 training mix failed preflight")
+        result=train.remote(polyglot.RUN,polyglot.RUN,resume="/vol/runs/kilic-eye-v1/final",lr=2.3e-6,
+                            ckpt_every=36,multilingual=True)
+        (base/"training.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
+        print(result,flush=True)
+    elif stage == "refine":
+        import refinement
+        print(make_refinement.remote(), flush=True)
+        print(train.remote(refinement.RUN, refinement.RUN, resume="/vol/runs/kilic-eye-v1/final", lr=6e-6, ckpt_every=60))
+    elif stage == "gen":
         starts = list(range(start, start + n, shard))
         stats = list(gen_shard.map(starts, [min(shard, start + n - s) for s in starts], [data] * len(starts), [guard] * len(starts)))
         print(json.dumps({"samples": sum(s["ok"] for s in stats), "errors": [e for s in stats for e in s["errors"]][:10],

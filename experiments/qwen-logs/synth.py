@@ -188,7 +188,11 @@ def position(rng, family, hard=False):
         lat, lon = rng.uniform(31, 44.5), rng.uniform(129.5, 145.5)
         a, b = dms(lat, rng), dms(lon, rng)
         if rng.random() < 0.5:
-            return f"北緯 {a} 東経 {b}", ("世界測地系" if rng.random() < 0.3 else None), [("緯度経度", f"北緯 {a} 東経 {b}")]
+            crs = "世界測地系" if rng.random() < 0.3 else None
+            cells = [("緯度経度", f"北緯 {a} 東経 {b}")]
+            if crs:
+                cells.append(("測地系", crs))
+            return f"北緯 {a} 東経 {b}", crs, cells
         return f"緯度 {a} 経度 {b}", None, [("緯度", a), ("経度", b)]
     if family == "au":
         e, n, z = rng.uniform(200000, 800000), rng.uniform(6000000, 8500000), rng.randint(49, 56)
@@ -348,14 +352,16 @@ def draw_tr(rng, bh, bid, pos_cells, ground, has_ground, d0, d1, sheet):
              ("Yeraltı Su Seviyesi (m)", fmt(bh["water"]) if bh["water_printed"] else "Rastlanmadı"),
              ("Başlama Tarihi", f"{rng.randint(1, 28):02d}.{rng.randint(1, 12):02d}.20{rng.randint(10, 25)}"),
              ("Sondaj Makinesi", rng.choice(["D-500", "Craelius D750", "Hidrolik"])), ("Delgi Çapı", rng.choice(["NX", "HQ", "101 mm"]))] + pos_cells
-    rng.shuffle(cells[2:])
+    rest = cells[2:]
+    rng.shuffle(rest)
+    cells[2:] = rest
     x, y = 12, 16
     for label, value in cells:
         p.box(x, y, x + 92, y + 6); p.text(x + 1, y + 1.5, label, size=6.5); p.text(x + 36, y + 1.5, value, size=6.5)
         x += 94
         if x > 150:
             x, y = 12, y + 6.5
-    top, bottom = y + 14, 282
+    top, bottom = y + 14 + (len(cells) % 2) * 6.5, 282
     cols = [("Derinlik (m)", 15)] + ([("Kot (m)", 14)] if bh["level_col"] else []) + \
            [("Numune", 13), ("0-15", 9), ("15-30", 9), ("30-45", 9), ("N", 9), ("Profil", 12), ("Zemin Tanımı", 72),
             ("TCR %", 10), ("RQD %", 10)]
@@ -424,7 +430,9 @@ def draw_ja(rng, bh, bid, pos_cells, ground, has_ground, d0, d1, sheet):
              ("調査期間", f"20{rng.randint(10, 24)}年{rng.randint(1, 12)}月{rng.randint(1, 28)}日"),
              ("孔口標高", (rng.choice(["", "TP", "KBM"]) + fmt(ground) + "m") if has_ground else "—"),
              ("総掘進長", fmt(bh["final"]) + "m"), ("角度", "鉛直"), ("孔径", "66mm")] + pos_cells
-    rng.shuffle(cells[2:])
+    rest = cells[2:]
+    rng.shuffle(rest)
+    cells[2:] = rest
     x, y = 12, 15
     for label, value in cells:
         w = 92
@@ -433,7 +441,7 @@ def draw_ja(rng, bh, bid, pos_cells, ground, has_ground, d0, d1, sheet):
         x += w + 2
         if x > 150:
             x, y = 12, y + 6.5
-    top, bottom = y + 12, 286
+    top, bottom = y + 12 + (len(cells) % 2) * 6.5, 286
     cols = [("標尺\n(m)", 8), ("標高\n(m)", 12), ("層厚\n(m)", 11), ("深度\n(m)", 11), ("柱状図", 12), ("土質区分", 22), ("色調", 12),
             ("記事", 46), ("孔内水位\n(m)", 12), ("深度\n(m)", 11), ("打撃回数", 15), ("N値", 10)]
     xs, x = [], 10
