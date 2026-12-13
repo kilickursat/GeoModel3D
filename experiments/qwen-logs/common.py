@@ -223,6 +223,9 @@ def parse_position(text):
     yx = re.search(r"Y\)?\s*[:=]\s*(\d{5,7}(?:\.\d+)?).{0,30}?X\)?\s*[:=]\s*(\d{6,8}(?:\.\d+)?)", t)
     if yx:
         return {"kind": "projected", "x": float(yx.group(1)), "y": float(yx.group(2))}
+    prefix = re.search(r"\b(?:Easting|E)\s*[:=]?\s*(-?\d{4,8}(?:\.\d+)?)\s*(?:m?E\b)?[\s;,/]*(?:Northing|N)\s*[:=]?\s*(-?\d{4,8}(?:\.\d+)?)",t,re.I)
+    if prefix:
+        return {"kind": "projected", "x":float(prefix[1]), "y":float(prefix[2])}
     en = re.search(r"(\d{5,7}(?:\.\d+)?)\s*m?E\b[\s;,/]*(\d{6,8}(?:\.\d+)?)\s*m?N\b", t)
     if en:
         return {"kind": "projected", "x": float(en.group(1)), "y": float(en.group(2))}
