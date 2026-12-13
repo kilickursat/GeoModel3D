@@ -3,7 +3,7 @@ import type {ReadWithKilicEye} from "./kilicEyeClient";
 import {KILIC_EYE_MODEL} from "./kilicEye";
 
 // The review's Kilic-Eye panel: read the page shown with the local model, see what it read, and use it only on request.
-export function reviewKilicEye(host:HTMLElement,apply:(doc:number,page:number,holes:DraftHole[])=>Promise<void>){
+export function reviewKilicEye(host:HTMLElement,apply:(doc:number,page:number,holes:DraftHole[])=>Promise<boolean>){
   host.innerHTML=`<details><summary>Read this page with Kilic-Eye</summary>
     <p>Kilic-Eye, a small AI model trained to read borehole logs, reads this page's text in your browser; the page never
     leaves your device. First use downloads about ${KILIC_EYE_MODEL.downloadMiB} MiB of model weights. Its reading is a
@@ -47,7 +47,12 @@ export function reviewKilicEye(host:HTMLElement,apply:(doc:number,page:number,ho
     const target=proposal;
     if(!target||accept.disabled)return;
     accept.disabled=true;
-    try{await apply(doc,page,target);reset()}finally{accept.disabled=false}
+    try{
+      const applied=await apply(doc,page,target);
+      if(target!==proposal)return;
+      if(applied)reset();
+      else status.textContent="Your draft is unchanged. The reading is still available for review.";
+    }finally{accept.disabled=false}
   };
   return {
     show(d:number,p:number,handler:ReadWithKilicEye|undefined,enabled:boolean){

@@ -20,17 +20,18 @@ export const FIELDS:Array<{key:Field;label:string;numeric:boolean}>=[
 // `flag` says why the reader is unsure of the layer's base depth; `autoUnit` is set while the unit is the rules' choice,
 // so it follows an edited description.
 // `gap`: where a log describes samples, the untested interval its base lies in.
-export interface DraftLayer { from:string; to:string; unit:string; description:string; flag?:string; gap?:[number,number]; autoUnit:boolean; src:TextLine[]; evidence?:EvidenceRecord }
+export interface DraftLayer { from:string; to:string; unit:string; description:string; flag?:string; gap?:[number,number]; autoUnit:boolean; src:TextLine[]; evidence?:EvidenceRecord; verifyDescription?:boolean }
 // `ocr`: read by the reading model, not from the document's own text, and `ocrWhy` why (a scanned page, unusable PDF
 // text). `samples`: the layers were read from the sample depths that start the descriptions.
 // `core`: the runs of the borehole's rock core logs, kept for the review and not used in the model.
 // `spt`: its Standard Penetration Tests, as the SPT table of Input data takes them: depth (m), blows and penetration (mm).
-export interface DraftSpt { depth:string; blows:string; penetration:string; src:TextLine[] }
+export interface DraftSpt { depth:string; blows:string; penetration:string; src:TextLine[]; refusal?:boolean; verifyPair?:boolean }
 export interface DraftHole {
   use:boolean; doc:number; file:string; pages:number[]; kind:"scale"|"table"; ocr:boolean; ocrWhy?:string; samples?:boolean; rangeLabels?:boolean;
   // How a log without a recognised title or heading was read: by its layout, or by the columns pointed out (readColumns).
   // "kilic-eye": read by the Kilic-Eye model (kilicEye.ts), every value flagged for checking.
   layout?:"found"|"mapped"|"kilic-eye";
+  unresolvedPosition?:boolean;
   core?:CoreSheet&{pages:number[]};
   values:Record<Field,string>; flags:Partial<Record<Field,string>>; src:Partial<Record<Field,TextLine>>;
   schedule?:DraftSchedule;
@@ -123,7 +124,7 @@ export function captureDraftEvidence(holes:DraftHole[],sources:EvidenceSource[],
 
 // A check points at a value of a borehole: one of its fields, or one of its layers. Errors stop "Use these boreholes";
 // warnings are values to look at; notes are for information.
-export interface Check { hole:number; field?:Field; layer?:number; level:"error"|"warn"|"note"; text:string }
+export interface Check { hole:number; field?:Field; layer?:number; spt?:number; level:"error"|"warn"|"note"; text:string }
 
 function completePair(h:DraftHole,a:Field,b:Field){
   return Number.isFinite(num(h.values[a]))&&Number.isFinite(num(h.values[b]));
@@ -173,14 +174,28 @@ export function checkDraft(holes:DraftHole[]):Check[]{
   const nowhere=many&&!used.some(placed);
   const {issue}=draftGrid(used);
   if(issue)out.push({hole:holes.indexOf(issue.hole),field:issue.field,level:"error",text:issue.text});
-  if(nowhere)out.push({hole:holes.indexOf(used[0]),field:"x",level:"warn",text:`No borehole has a position: none of the ${used.length} boreholes in use gives an easting and northing, or a latitude and longitude, so the model cannot place them. Type them here, or under Input data.`});
+  if(nowhere&&!used.some(h=>h.unresolvedPosition))out.push({hole:holes.indexOf(used[0]),field:"x",level:"warn",text:`No borehole has a position: none of the ${used.length} boreholes in use gives an easting and northing, or a latitude and longitude, so the model cannot place them. Type them here, or under Input data.`});
   const named=new Map<string,number>();
   for(const h of used){const id=h.values.id.trim();if(id)named.set(id,(named.get(id)??0)+1)}
   holes.forEach((h,i)=>{
     if(!h.use)return;
-    const add=(level:Check["level"],text:string,at:{field?:Field;layer?:number}={})=>out.push({hole:i,level,text,...at});
+    const add=(level:Check["level"],text:string,at:{field?:Field;layer?:number;spt?:number}={})=>out.push({hole:i,level,text,...at});
     const v=Object.fromEntries(FIELDS.map(f=>[f.key,f.numeric?num(h.values[f.key]):undefined])) as Record<Field,number|undefined>;
     const id=h.values.id.trim();
+    if(h.layout==="kilic-eye"){
+      if(h.unresolvedPosition&&!placed(h))add("error","The printed position could not be parsed. Enter verified coordinates or exclude this borehole.",{field:"x"});
+      if(!placed(h)&&!many&&!h.unresolvedPosition)add("warn","No location was read. The local preview will use (0, 0).",{field:"x"});
+      if(!many&&v.ground===undefined)add("warn","No ground elevation was read. The local preview will use 0 m.",{field:"ground"});
+      for(const [index,test] of (h.spt??[]).entries()){
+        const d=num(test.depth),n=num(test.blows),p=num(test.penetration);
+        if(test.verifyPair||d===undefined||!Number.isFinite(d)||d<0||n===undefined||!Number.isInteger(n)||n<0)
+          add("error",`SPT ${index+1} needs a verified depth and blow count from the same row. Correct or remove the test.`,{spt:index});
+        else if(v.final!==undefined&&d>v.final)
+          add("error",`SPT ${index+1} at ${fmt(d)} m is below the final depth of ${fmt(v.final)} m.`,{spt:index});
+        if(p===undefined||!Number.isFinite(p)||p<=0)
+          add("error",`SPT ${index+1} needs its actual penetration in mm. Correct or remove the test.`,{spt:index});
+      }
+    }
     if(hasPendingSchedule(h))add("error","Review the collar schedule. Choose a source row, keep the current fields, or exclude this borehole.",{field:"id"});
     if(h.schedule?.depthForId&&h.schedule.depthForId!==id)add("error",`Final depth was selected for ${h.schedule.depthForId}. Verify the borehole ID or enter the final depth for ${id}.`,{field:"final"});
     if(h.layout)add("warn",h.layout==="kilic-eye"?"Read by Kilic-Eye, a local AI model: check every value, depth and description against the page."
@@ -197,12 +212,13 @@ export function checkDraft(holes:DraftHole[]):Check[]{
     if(v.lon!==undefined&&Math.abs(v.lon)>180)add("error","Longitude: it lies between −180 and 180.",{field:"lon"});
     const has=(k:Field)=>v[k]!==undefined&&Number.isFinite(v[k]);
     // One borehole on its own needs neither a position nor a ground level (Input data places it at 0, 0 and 0 m).
-    if(many&&!nowhere&&!(has("x")&&has("y"))&&!(has("lat")&&has("lon")))add("warn","No position: type an easting and northing, or a latitude and longitude, or this borehole is not placed with the others.",{field:"x"});
+    if(many&&!nowhere&&!h.unresolvedPosition&&!(has("x")&&has("y"))&&!(has("lat")&&has("lon")))add("warn","No position: type an easting and northing, or a latitude and longitude, or this borehole is not placed with the others.",{field:"x"});
     if(many&&!has("ground")&&!Number.isNaN(v.ground))add("warn","No ground level: type it, or this borehole is not placed.",{field:"ground"});
     if(!many&&h.schedule&&!has("ground")&&!Number.isNaN(v.ground))add("warn","Ground elevation is missing. The single-hole preview will use 0 m as a local reference for depths.",{field:"ground"});
     const valid:Array<{l:DraftLayer;k:number;from:number;to:number}>=[];
     h.layers.forEach((l,k)=>{
       const from=num(l.from),to=num(l.to);
+      if(h.layout==="kilic-eye"&&(l.verifyDescription||!l.description.trim()))add("error",`Layer ${k+1} needs a verified description from the page.`,{layer:k});
       if(from===undefined||to===undefined||!Number.isFinite(from)||!Number.isFinite(to))add("error",`Layer ${k+1}: its depths are not both numbers.`,{layer:k});
       else if(from<0||to<=from)add("error",`Layer ${k+1}: its base (${fmt(to)} m) is not below its top (${fmt(from)} m).`,{layer:k});
       else valid.push({l,k,from,to});
@@ -251,6 +267,10 @@ const cell=(s:string)=>{const n=num(s);return n!==undefined&&Number.isFinite(n)?
 // levels, and the units in their order down the logs (as the importer infers it), ready for design values.
 export function draftTables(holes:DraftHole[],files:string[],sources?:EvidenceSource[]):EditorTables{
   const used=holes.filter(h=>h.use),t=emptyTables();
+  if(used.some(h=>h.layout==="kilic-eye")){
+    const invalid=checkDraft(holes).find(c=>c.level==="error"&&holes[c.hole].layout==="kilic-eye");
+    if(invalid)throw new Error(invalid.text);
+  }
   const grid=draftGrid(used);
   if(grid.issue)throw new Error(grid.issue.text);
   const docs=[...new Set(used.map(h=>h.doc))].map(d=>{

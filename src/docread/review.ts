@@ -83,7 +83,7 @@ export function createReview(host:ReviewHost){
   // ---------- the side: checks, boreholes, the borehole shown, pages not read ----------
 
   const label=(h:DraftHole)=>h.values.id.trim()||"(no ID)";
-  const where=(c:Check)=>c.field?`f:${c.field}`:c.layer!==undefined?`l:${c.layer}`:"";
+  const where=(c:Check)=>c.field?`f:${c.field}`:c.layer!==undefined?`l:${c.layer}`:c.spt!==undefined?`s:${c.spt}`:"";
   function renderChecks(){
     const used=holes.filter(h=>h.use).length;
     const shown=checks.filter(c=>c.level!=="note"),errors=checks.filter(c=>c.level==="error").length;
@@ -158,7 +158,7 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
       return `<tr class="dr-row${l.flag?" flag":""}" data-key="${key}"><td class="dr-n">${k+1}</td>${cellOf("from",' inputmode="decimal"')}${cellOf("to",' inputmode="decimal"')}${cellOf("unit",' list="dr-units"')}
 <td><textarea data-layer="${k}" data-c="description" rows="1" aria-label="Layer ${k+1}, description">${esc(l.description)}</textarea></td>
 <td class="dr-acts"><button class="dr-ins" data-layer="${k}" title="Add a layer below" aria-label="Add a layer below layer ${k+1}">+</button><button class="dr-del" data-layer="${k}" title="Delete this layer" aria-label="Delete layer ${k+1}">×</button></td></tr>${
-        l.flag?`<tr class="dr-why" data-key="${key}"><td></td><td colspan="5">${esc(l.to)} m: ${esc(l.flag)} <button class="dr-ok" data-ok="${key}">Looks right</button></td></tr>`:""}`;
+        l.flag?`<tr class="dr-why" data-key="${key}"><td></td><td colspan="5">${esc(l.to)} m: ${esc(l.flag)} <button class="dr-ok" data-ok="${key}">Looks right</button></td></tr>`:""}${l.verifyDescription?`<tr class="dr-why" data-verify-row="${k}"><td></td><td colspan="5">Check the proposed description and interval against the page. <button type="button" class="dr-ok" data-verify-description="${k}">Verified on page</button></td></tr>`:""}`;
     };
     panel.innerHTML=`<div class="dr-fields">${FIELDS.map(field).join("")}</div>${h.schedule?`<div class="dr-schedule-slot">${schedulePanel(h)}</div>`:""}
 <div class="dr-layers-head"><b>Layers</b><span>${h.layout==="kilic-eye"?"read by Kilic-Eye from the page text":h.rangeLabels?"read from labelled depth ranges in the graphic log":h.kind==="table"?"read from the From and To columns of a table":h.samples?"read from the sample depths that start the descriptions, by the depth scale on the page":"read by the depth scale on the page"}${h.ocr?`, by OCR (${esc(h.ocrWhy??"a scanned page")})`:""}</span><button class="dr-add">Add layer</button></div>
@@ -172,7 +172,8 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
     if(!h.spt?.length)return "";
     const name={depth:"Depth (m)",blows:"Blows",penetration:"Penetration (mm)"};
     const cellOf=(k:number,c:"depth"|"blows"|"penetration")=>`<td data-label="${name[c]}"><input data-spt="${k}" data-c="${c}" value="${esc(h.spt![k][c])}" inputmode="decimal" aria-label="Test ${k+1}, ${name[c]}" spellcheck="false"></td>`;
-    const rows=h.spt.map((t,k)=>`<tr class="dr-row" data-key="s:${k}"><td class="dr-n">${k+1}</td>${cellOf(k,"depth")}${cellOf(k,"blows")}${cellOf(k,"penetration")}<td class="dr-acts"><button class="dr-sdel" data-spt="${k}" title="Delete this test" aria-label="Delete test ${k+1}">×</button></td></tr>`).join("");
+    const rows=h.spt.map((t,k)=>`<tr class="dr-row" data-key="s:${k}"><td class="dr-n">${k+1}</td>${cellOf(k,"depth")}${cellOf(k,"blows")}${cellOf(k,"penetration")}<td class="dr-acts"><button class="dr-sdel" data-spt="${k}" title="Delete this test" aria-label="Delete test ${k+1}">×</button></td></tr>${
+      t.verifyPair?`<tr class="dr-why" data-key="s:${k}"><td></td><td colspan="4">Check depth, blows and penetration against this test on the page. <button type="button" class="dr-ok" data-verify-spt="${k}">Verified on page</button></td></tr>`:""}`).join("");
     return `<div class="dr-core"><div class="dr-layers-head"><b>Penetration tests (SPT)</b><span>read beside the log: blows over the penetration; 300 mm for a complete test</span></div>
 <div class="dr-table-wrap"><table class="dr-layers dr-spt"><thead><tr><th></th><th>Depth (m)</th><th>Blows</th><th>Penetration (mm)</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
   }
@@ -353,7 +354,6 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
       if(r)acceptEvidenceField(r,f==="water"?"depth":evidenceField(f));
     }else{
       const r=h.layers[Number(k.slice(2))]?.evidence;
-      // A layer's flagged check concerns its base depth; it does not certify every field on the row.
       if(r)acceptEvidenceField(r,"to");
     }
   }
@@ -400,6 +400,20 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
     }
     if(b.dataset.go!==undefined){go(Number(b.dataset.hole),b.dataset.go);return}
     if(b.dataset.hole!==undefined){select(Number(b.dataset.hole));return}
+    if(b.dataset.verifyDescription!==undefined){
+      const layer=holes[current].layers[Number(b.dataset.verifyDescription)];
+      if(layer){
+        delete layer.verifyDescription;
+        if(layer.evidence)acceptEvidenceField(layer.evidence,"description");
+        edited=true;renderAll();drawBoxes();
+      }
+      return;
+    }
+    if(b.dataset.verifySpt!==undefined){
+      const test=holes[current].spt?.[Number(b.dataset.verifySpt)];
+      if(test){delete test.verifyPair;edited=true;renderAll();drawBoxes()}
+      return;
+    }
     if(b.dataset.ok){accept(b.dataset.ok);unflag(b.dataset.ok);edited=true;recheck();return}
     if(b.dataset.page){view.doc=Number(b.dataset.doc);view.page=Number(b.dataset.page);showPage();scroller.scrollTo({top:0});return}
     if(b.classList.contains("dr-prev")||b.classList.contains("dr-next")){view.page+=b.classList.contains("dr-next")?1:-1;showPage();scroller.scrollTo({top:0});return}
@@ -438,12 +452,17 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
       // A unit the rules gave follows its description.
       if(c==="description"&&l.autoUnit){l.unit=unitFor(t.value);if(l.evidence)changeEvidenceField(l.evidence,"unit",l.unit,"Unit rules applied to the edited description");const u=panel.querySelector<HTMLInputElement>(`input[data-layer="${k}"][data-c="unit"]`);if(u)u.value=l.unit}
       if(t instanceof HTMLTextAreaElement)fit(t);
+      if(c==="description"&&l.verifyDescription){
+        delete l.verifyDescription;
+        panel.querySelector(`[data-verify-row="${k}"]`)?.remove();
+      }
       if(c==="to"&&l.flag)unflag(`l:${k}`);
       if(c==="to"&&h.schedule)panel.querySelector<HTMLElement>(".dr-schedule-slot")!.innerHTML=schedulePanel(h);
     }else if(t.dataset.spt!==undefined){
       const test=h.spt?.[Number(t.dataset.spt)];
       if(!test)return;
       test[t.dataset.c as "depth"|"blows"|"penetration"]=t.value;
+      if(t.dataset.c==="penetration"&&test.refusal&&(num(t.value)??0)>=300)delete test.refusal;
     }else return;
     edited=true;
     recheck();
@@ -541,9 +560,13 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
 
   // Kilic-Eye's reading of a page replaces the boreholes read from that page (asking first if they were corrected).
   async function applyKilicEye(doc:number,page:number,drafts:DraftHole[]){
-    if(busy||saving||closed||view.doc!==doc||view.page!==page)return;
+    if(busy||saving||closed||view.doc!==doc||view.page!==page)return false;
     const replaced=holes.filter(h=>h.doc===doc&&h.pages.includes(page));
-    if(replaced.length&&edited&&!confirm(`Use Kilic-Eye's reading for page ${page}? It replaces ${plural(replaced.length,"borehole")} read from this page, with your corrections to them.`))return;
+    const multi=replaced.some(h=>h.pages.length>1);
+    if(replaced.length&&(multi||edited)){
+      const loss=[multi?"This removes the other sheets from the multi-page draft.":"",edited?"This also removes your corrections to the replaced logs.":""].filter(Boolean).join(" ");
+      if(!confirm(`Replace ${plural(replaced.length,"borehole")} with Kilic-Eye's reading of page ${page}? ${loss}`))return false;
+    }
     const keep=holes.filter(h=>!replaced.includes(h));
     const before=keep.filter(h=>h.doc<doc||h.doc===doc&&Math.min(...h.pages)<page),after=keep.filter(h=>!before.includes(h));
     holes=[...before,...drafts,...after];
@@ -551,6 +574,7 @@ ${notesForAll.size?`<ul>${[...notesForAll].map(n=>`<li>${esc(n)}</li>`).join("")
     captureDraftEvidence(drafts,sources,(d,p)=>sizes.get(key(d,p)));
     renderAll();select(before.length);showPage();
     say(`Using Kilic-Eye's reading for page ${page}: ${plural(drafts.length,"borehole")}. Check every flagged value against the page.`);
+    return true;
   }
 
   // ---------- leaving ----------
